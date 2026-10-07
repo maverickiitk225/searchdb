@@ -1,0 +1,29 @@
+[versions]
+junit = "5.14.4"
+assertj = "3.27.7"
+fastutil = "8.5.19"
+hdrhistogram = "2.2.2"
+jackson = "2.22.3"
+netty = "4.2.19.Final"
+slf4j = "2.0.20"
+picocli = "4.7.7"
+jmh = "1.37"
+jmhPlugin = "0.7.3"
+
+[libraries]
+junit-bom = { module = "org.junit:junit-bom", version.ref = "junit" }
+junit-jupiter = { module = "org.junit.jupiter:junit-jupiter" }
+junit-platform-launcher = { module = "org.junit.platform:junit-platform-launcher" }
+assertj-core = { module = "org.assertj:assertj-core", version.ref = "assertj" }
+fastutil = { module = "it.unimi.dsi:fastutil", version.ref = "fastutil" }
+hdr-histogram = { module = "org.hdrhistogram:HdrHistogram", version.ref = "hdrhistogram" }
+jackson-core = { module = "com.fasterxml.jackson.core:jackson-core", version.ref = "jackson" }
+netty-all = { module = "io.netty:netty-all", version.ref = "netty" }
+slf4j-api = { module = "org.slf4j:slf4j-api", version.ref = "slf4j" }
+picocli = { module = "info.picocli:picocli", version.ref = "picocli" }
+
+[bundles]
+test = ["junit-jupiter", "assertj-core"]
+
+[plugins]
+jmh = { id = "me.champeau.jmh", version.ref = "jmhPlugin" }
