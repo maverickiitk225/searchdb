@@ -22,3 +22,35 @@
 # virtual machine crash logs, see http://www.java.com/en/download/help/error_hotspot.xml
 hs_err_pid*
 replay_pid*
+
+# --- Gradle ---
+.gradle/
+build/
+
+# The wrapper jar MUST be committed (it is how `./gradlew` bootstraps).
+# These negations override the `*.jar` rule above.
+# Note: gitignore has no trailing comments -- a comment on a pattern line
+# becomes part of the pattern.
+!gradle/wrapper/gradle-wrapper.jar
+!gradle/wrapper/gradle-wrapper.properties
+
+# --- IDE ---
+.idea/
+*.iml
+*.ipr
+*.iws
+.vscode/
+out/
+
+# --- JMH / profiling output ---
+jmh-result.*
+*.jfr
+*.hprof
+
+# --- macOS ---
+.DS_Store
+
+# Local-only, not tracked
+plan/
+CLAUDE.md
+.cursor/
