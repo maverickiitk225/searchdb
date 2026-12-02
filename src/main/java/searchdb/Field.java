@@ -36,4 +36,21 @@ public final class Field {
     public String toString() {
         return name + ":" + value;
     }
+
+    @Override
+    public int hashCode() {
+        return Objects.hash(name, value, type);
+    }
+
+    @Override
+    public boolean equals(Object other){
+        if (this == other) {
+            return true;
+        }
+        if (other == null || getClass() != other.getClass()) {
+            return false;
+        }
+        Field field = (Field) other;
+        return name.equals(field.name) && value.equals(field.value) && type.equals(field.type);
+    }
 }
