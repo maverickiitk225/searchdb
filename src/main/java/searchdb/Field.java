@@ -69,7 +69,7 @@ public final class Field<T> {
         if (other == null || getClass() != other.getClass()) {
             return false;
         }
-        Field field = (Field) other;
+        Field<?> field = (Field<?>) other;
         return name.equals(field.name) && value.equals(field.value) && type.equals(field.type);
     }
 }
