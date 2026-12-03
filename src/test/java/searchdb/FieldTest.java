@@ -9,7 +9,7 @@ public class FieldTest {
 
     @Test
     void testConstructorRoundTripsNameValueAndType() {
-        Field field = new Field("title", "hello", FieldType.KEYWORD);
+        Field<String> field = new Field<>("title", "hello", FieldType.KEYWORD);
 
         assertEquals("title", field.name());
         assertEquals("hello", field.value());
@@ -18,14 +18,14 @@ public class FieldTest {
 
     @Test
     void testEmptyValueIsValid() {
-        Field field = new Field("title", "", FieldType.TEXT);
+        Field<String> field = new Field<>("title", "", FieldType.TEXT);
 
         assertEquals("", field.value());
     }
 
     @Test
     void testToStringJoinsNameAndValue() {
-        Field field = new Field("title", "hello", FieldType.TEXT);
+        Field<String> field = new Field<>("title", "hello", FieldType.TEXT);
 
         assertEquals("title:hello", field.toString());
     }
@@ -34,7 +34,7 @@ public class FieldTest {
     void testNullNameThrows() {
         NullPointerException ex = assertThrows(
                 NullPointerException.class,
-                () -> new Field(null, "hello", FieldType.TEXT)
+                () -> new Field<String>(null, "hello", FieldType.TEXT)
         );
 
         assertEquals("Field name", ex.getMessage());
@@ -44,7 +44,7 @@ public class FieldTest {
     void testNullValueThrows() {
         NullPointerException ex = assertThrows(
                 NullPointerException.class,
-                () -> new Field("title", null, FieldType.TEXT)
+                () -> new Field<String>("title", null, FieldType.TEXT)
         );
 
         assertEquals("Field value", ex.getMessage());
@@ -54,7 +54,7 @@ public class FieldTest {
     void testNullTypeThrows() {
         NullPointerException ex = assertThrows(
                 NullPointerException.class,
-                () -> new Field("title", "hello", null)
+                () -> new Field<String>("title", "hello", null)
         );
 
         assertEquals("Field type", ex.getMessage());
@@ -64,7 +64,7 @@ public class FieldTest {
     void testEmptyNameThrows() {
         IllegalArgumentException ex = assertThrows(
                 IllegalArgumentException.class,
-                () -> new Field("", "hello", FieldType.TEXT)
+                () -> new Field<String>("", "hello", FieldType.TEXT)
         );
 
         assertEquals("Field name cannot be empty", ex.getMessage());
