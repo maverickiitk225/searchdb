@@ -1,6 +1,8 @@
-package searchdb;
+package searchdb.document;
 
 import java.util.Objects;
+
+import searchdb.util.BytesRef;
 
 public final class Field<T> {
 

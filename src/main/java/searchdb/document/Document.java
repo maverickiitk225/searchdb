@@ -1,4 +1,4 @@
-package searchdb;
+package searchdb.document;
 
 
 import java.util.ArrayList;

@@ -7,10 +7,10 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 
-import searchdb.DataType;
-import searchdb.Document;
-import searchdb.Field;
-import searchdb.Term;
+import searchdb.document.DataType;
+import searchdb.document.Document;
+import searchdb.document.Field;
+import searchdb.document.Term;
 
 public final class MemoryIndex {
 

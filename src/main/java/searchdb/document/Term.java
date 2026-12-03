@@ -1,7 +1,9 @@
-package searchdb;
+package searchdb.document;
 
 import java.nio.charset.StandardCharsets;
 import java.util.Objects;
+
+import searchdb.util.BytesRef;
 
 public class Term implements Comparable<Term>{
 

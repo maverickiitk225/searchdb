@@ -2,6 +2,9 @@ package searchdb;
 
 import java.nio.charset.StandardCharsets;
 
+import searchdb.document.Term;
+import searchdb.util.BytesRef;
+
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;

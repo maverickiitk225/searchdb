@@ -1,4 +1,4 @@
-package searchdb.index;
+package searchdb.search;
 
 public abstract class Query {
 

@@ -7,11 +7,11 @@ import java.util.Locale;
 import java.util.Random;
 import java.util.Set;
 
-import searchdb.DataType;
-import searchdb.Document;
-import searchdb.Field;
-import searchdb.FieldType;
-import searchdb.Term;
+import searchdb.document.DataType;
+import searchdb.document.Document;
+import searchdb.document.Field;
+import searchdb.document.FieldType;
+import searchdb.document.Term;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;

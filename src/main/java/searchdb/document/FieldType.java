@@ -1,4 +1,4 @@
-package searchdb;
+package searchdb.document;
 
 public record FieldType(
     DataType dataType,

@@ -1,4 +1,4 @@
-package searchdb;
+package searchdb.document;
 
 public enum DataType {
     STRING,

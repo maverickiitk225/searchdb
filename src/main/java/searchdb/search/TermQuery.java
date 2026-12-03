@@ -2,7 +2,7 @@ package searchdb.search;
 
 import java.util.Objects;
 
-import searchdb.Term;
+import searchdb.document.Term;
 
 public final class TermQuery extends Query {
 

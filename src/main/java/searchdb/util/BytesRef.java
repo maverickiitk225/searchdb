@@ -1,4 +1,4 @@
-package searchdb;
+package searchdb.util;
 
 import java.nio.charset.StandardCharsets;
 import java.util.Arrays;
