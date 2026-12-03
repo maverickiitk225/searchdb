@@ -29,7 +29,7 @@ public class DocumentTest {
 
     @Test
     void testNewDocumentIsEmpty() {
-        Document doc = new Document();
+        Document doc = new Document("doc-1");
 
         assertTrue(doc.isEmpty());
         assertEquals(0, doc.size());
@@ -37,8 +37,55 @@ public class DocumentTest {
     }
 
     @Test
+    void testIdReturnsTheGivenString() {
+        Document doc = new Document("doc-1");
+
+        assertEquals("doc-1", doc.id());
+    }
+
+    @Test
+    void testIdStaysWhenFieldsChange() {
+        Document doc = new Document("doc-1");
+        doc.add(field("title", "hello"));
+        doc.clear();
+
+        assertEquals("doc-1", doc.id());
+        assertTrue(doc.isEmpty());
+    }
+
+    @Test
+    void testNullIdThrows() {
+        NullPointerException ex = assertThrows(
+                NullPointerException.class,
+                () -> new Document(null)
+        );
+
+        assertEquals("Document id cannot be null", ex.getMessage());
+    }
+
+    @Test
+    void testEmptyIdThrows() {
+        IllegalArgumentException ex = assertThrows(
+                IllegalArgumentException.class,
+                () -> new Document("")
+        );
+
+        assertEquals("Document id cannot be empty", ex.getMessage());
+    }
+
+    @Test
+    void testBlankIdThrows() {
+        IllegalArgumentException ex = assertThrows(
+                IllegalArgumentException.class,
+                () -> new Document("   ")
+        );
+
+        assertEquals("Document id cannot be empty", ex.getMessage());
+    }
+
+    @Test
     void testAddAppendsInOrder() {
-        Document doc = new Document();
+        Document doc = new Document("doc-1");
         doc.add(field("title", "hello"));
         doc.add(field("body", "text"));
 
@@ -49,7 +96,7 @@ public class DocumentTest {
 
     @Test
     void testAddRejectsNull() {
-        Document doc = new Document();
+        Document doc = new Document("doc-1");
 
         NullPointerException ex = assertThrows(
                 NullPointerException.class,
@@ -62,7 +109,7 @@ public class DocumentTest {
 
     @Test
     void testGetFieldReturnsTheAddedField() {
-        Document doc = new Document();
+        Document doc = new Document("doc-1");
         Field<String> title = field("title", "hello");
         doc.add(title);
 
@@ -71,7 +118,7 @@ public class DocumentTest {
 
     @Test
     void testGetFieldReturnsTheFirstMatch() {
-        Document doc = new Document();
+        Document doc = new Document("doc-1");
         Field<String> first = field("title", "a");
         Field<String> second = field("title", "b");
         doc.add(first);
@@ -83,7 +130,7 @@ public class DocumentTest {
 
     @Test
     void testGetFieldReturnsNullWhenMissing() {
-        Document doc = new Document();
+        Document doc = new Document("doc-1");
         doc.add(field("title", "hello"));
 
         assertNull(doc.getField("body"));
@@ -91,7 +138,7 @@ public class DocumentTest {
 
     @Test
     void testGetFieldRejectsNullName() {
-        Document doc = new Document();
+        Document doc = new Document("doc-1");
 
         NullPointerException ex = assertThrows(
                 NullPointerException.class,
@@ -103,7 +150,7 @@ public class DocumentTest {
 
     @Test
     void testGetFieldsByNamePreservesOrder() {
-        Document doc = new Document();
+        Document doc = new Document("doc-1");
         Field<String> first = field("title", "a");
         Field<String> second = field("title", "b");
         doc.add(first);
@@ -119,7 +166,7 @@ public class DocumentTest {
 
     @Test
     void testGetFieldsByNameReturnsEmptyListWhenMissing() {
-        Document doc = new Document();
+        Document doc = new Document("doc-1");
         doc.add(field("title", "hello"));
 
         assertEquals(List.of(), doc.getFields("body"));
@@ -127,7 +174,7 @@ public class DocumentTest {
 
     @Test
     void testGetFieldsByNameRejectsNullName() {
-        Document doc = new Document();
+        Document doc = new Document("doc-1");
 
         NullPointerException ex = assertThrows(
                 NullPointerException.class,
@@ -139,7 +186,7 @@ public class DocumentTest {
 
     @Test
     void testGetFieldsRejectsAdd() {
-        Document doc = new Document();
+        Document doc = new Document("doc-1");
         doc.add(field("title", "hello"));
         List<Field<?>> fields = doc.getFields();
 
@@ -152,7 +199,7 @@ public class DocumentTest {
 
     @Test
     void testGetFieldsIsASnapshot() {
-        Document doc = new Document();
+        Document doc = new Document("doc-1");
         doc.add(field("title", "hello"));
         List<Field<?>> fields = doc.getFields();
         doc.add(field("body", "text"));
@@ -163,7 +210,7 @@ public class DocumentTest {
 
     @Test
     void testGetFieldsByNameRejectsAdd() {
-        Document doc = new Document();
+        Document doc = new Document("doc-1");
         doc.add(field("title", "hello"));
         List<Field<?>> titles = doc.getFields("title");
 
@@ -176,7 +223,7 @@ public class DocumentTest {
 
     @Test
     void testGetFieldsByNameIsASnapshot() {
-        Document doc = new Document();
+        Document doc = new Document("doc-1");
         doc.add(field("title", "a"));
         List<Field<?>> titles = doc.getFields("title");
         doc.add(field("title", "b"));
@@ -188,7 +235,7 @@ public class DocumentTest {
 
     @Test
     void testGetReturnsTheFirstValue() {
-        Document doc = new Document();
+        Document doc = new Document("doc-1");
         doc.add(field("title", "a"));
         doc.add(field("title", "b"));
 
@@ -197,14 +244,14 @@ public class DocumentTest {
 
     @Test
     void testGetReturnsNullWhenMissing() {
-        Document doc = new Document();
+        Document doc = new Document("doc-1");
 
         assertNull(doc.get("title"));
     }
 
     @Test
     void testGetRejectsNullName() {
-        Document doc = new Document();
+        Document doc = new Document("doc-1");
 
         NullPointerException ex = assertThrows(
                 NullPointerException.class,
@@ -216,7 +263,7 @@ public class DocumentTest {
 
     @Test
     void testGetWithClassReturnsTheValue() {
-        Document doc = new Document();
+        Document doc = new Document("doc-1");
         doc.add(field("title", "hello"));
 
         assertEquals("hello", doc.get("title", String.class));
@@ -225,7 +272,7 @@ public class DocumentTest {
 
     @Test
     void testGetWithClassReturnsInteger() {
-        Document doc = new Document();
+        Document doc = new Document("doc-1");
         doc.add(new Field<>("count", 3, FieldType.INT));
 
         assertEquals(3, doc.get("count", Integer.class));
@@ -233,7 +280,7 @@ public class DocumentTest {
 
     @Test
     void testGetWithWrongClassThrows() {
-        Document doc = new Document();
+        Document doc = new Document("doc-1");
         doc.add(field("title", "hello"));
 
         assertNotNull(assertThrows(
@@ -244,14 +291,14 @@ public class DocumentTest {
 
     @Test
     void testGetWithClassReturnsNullWhenMissing() {
-        Document doc = new Document();
+        Document doc = new Document("doc-1");
 
         assertNull(doc.get("title", String.class));
     }
 
     @Test
     void testGetWithClassRejectsNullName() {
-        Document doc = new Document();
+        Document doc = new Document("doc-1");
 
         NullPointerException ex = assertThrows(
                 NullPointerException.class,
@@ -263,7 +310,7 @@ public class DocumentTest {
 
     @Test
     void testGetWithNullClassThrowsWhenFieldIsPresent() {
-        Document doc = new Document();
+        Document doc = new Document("doc-1");
         doc.add(field("title", "hello"));
 
         assertNotNull(assertThrows(
@@ -274,7 +321,7 @@ public class DocumentTest {
 
     @Test
     void testRemoveFieldRemovesEveryMatch() {
-        Document doc = new Document();
+        Document doc = new Document("doc-1");
         doc.add(field("title", "a"));
         doc.add(field("body", "text"));
         doc.add(field("tag", "news"));
@@ -288,7 +335,7 @@ public class DocumentTest {
 
     @Test
     void testRemoveFieldMissingNameKeepsFields() {
-        Document doc = new Document();
+        Document doc = new Document("doc-1");
         doc.add(field("title", "hello"));
 
         doc.removeField("body");
@@ -298,7 +345,7 @@ public class DocumentTest {
 
     @Test
     void testRemoveFieldRejectsNullName() {
-        Document doc = new Document();
+        Document doc = new Document("doc-1");
 
         NullPointerException ex = assertThrows(
                 NullPointerException.class,
@@ -310,7 +357,7 @@ public class DocumentTest {
 
     @Test
     void testClearRemovesAllFields() {
-        Document doc = new Document();
+        Document doc = new Document("doc-1");
         doc.add(field("title", "hello"));
         doc.add(field("body", "text"));
 
@@ -323,7 +370,7 @@ public class DocumentTest {
 
     @Test
     void testAddAfterClear() {
-        Document doc = new Document();
+        Document doc = new Document("doc-1");
         doc.add(field("title", "hello"));
         doc.clear();
         doc.add(field("body", "text"));
@@ -333,7 +380,7 @@ public class DocumentTest {
 
     @Test
     void testIteratorVisitsFieldsInOrder() {
-        Document doc = new Document();
+        Document doc = new Document("doc-1");
         doc.add(field("title", "hello"));
         doc.add(field("body", "text"));
 
@@ -342,7 +389,7 @@ public class DocumentTest {
 
     @Test
     void testIteratorRejectsRemove() {
-        Document doc = new Document();
+        Document doc = new Document("doc-1");
         doc.add(field("title", "hello"));
         Iterator<Field<?>> iterator = doc.iterator();
         iterator.next();
