@@ -9,6 +9,7 @@ public class FieldTypeTest {
 
     private static void assertFlags(
             FieldType type,
+            DataType dataType,
             boolean indexed,
             boolean tokenized,
             boolean positions,
@@ -16,6 +17,7 @@ public class FieldTypeTest {
             boolean stored,
             boolean docValues
     ) {
+        assertEquals(dataType, type.dataType());
         assertEquals(indexed, type.indexed());
         assertEquals(tokenized, type.tokenized());
         assertEquals(positions, type.positions());
@@ -26,44 +28,54 @@ public class FieldTypeTest {
 
     @Test
     void testTextFlags() {
-        assertFlags(FieldType.TEXT, true, true, true, true, false, false);
+        assertFlags(FieldType.TEXT, DataType.STRING, true, true, true, true, false, false);
     }
 
     @Test
     void testKeywordFlags() {
-        assertFlags(FieldType.KEYWORD, true, false, false, false, false, false);
+        assertFlags(FieldType.KEYWORD, DataType.STRING, true, false, false, false, false, false);
     }
 
     @Test
-    void testStoredFlags() {
-        assertFlags(FieldType.STORED, false, false, false, false, true, false);
+    void testIntFlags() {
+        assertFlags(FieldType.INT, DataType.INTEGER, true, false, false, false, false, false);
     }
 
     @Test
-    void testDocValuesFlags() {
-        assertFlags(FieldType.DOC_VALUES, false, false, false, false, false, true);
+    void testDoubleFlags() {
+        assertFlags(FieldType.DOUBLE, DataType.DOUBLE, true, false, false, false, false, false);
+    }
+
+    @Test
+    void testFloatFlags() {
+        assertFlags(FieldType.FLOAT, DataType.FLOAT, true, false, false, false, false, false);
+    }
+
+    @Test
+    void testBooleanFlags() {
+        assertFlags(FieldType.BOOLEAN, DataType.BOOLEAN, true, false, false, false, false, false);
     }
 
     @Test
     void testStoredTextFlags() {
-        assertFlags(FieldType.STORED_TEXT, true, true, true, true, true, false);
+        assertFlags(FieldType.STORED_TEXT, DataType.STRING, true, true, true, true, true, false);
     }
 
     @Test
     void testStoredKeywordFlags() {
-        assertFlags(FieldType.STORED_KEYWORD, true, false, false, false, true, false);
+        assertFlags(FieldType.STORED_KEYWORD, DataType.STRING, true, false, false, false, true, false);
     }
 
     @Test
     void testWithStoredSetsOnlyStored() {
-        FieldType type = new FieldType(true, true, false, true, false, true);
+        FieldType type = new FieldType(DataType.INTEGER, true, true, false, true, false, true);
 
-        assertFlags(type.withStored(), true, true, false, true, true, true);
+        assertFlags(type.withStored(), DataType.INTEGER, true, true, false, true, true, true);
     }
 
     @Test
     void testWithStoredMatchesHandBuiltStoredText() {
-        FieldType storedText = new FieldType(true, true, true, true, true, false);
+        FieldType storedText = new FieldType(DataType.STRING, true, true, true, true, true, false);
 
         assertEquals(storedText, FieldType.TEXT.withStored());
         assertEquals(storedText, FieldType.STORED_TEXT);
@@ -72,7 +84,7 @@ public class FieldTypeTest {
 
     @Test
     void testEqualFlagsAreEqual() {
-        FieldType built = new FieldType(true, false, false, false, false, false);
+        FieldType built = new FieldType(DataType.STRING, true, false, false, false, false, false);
 
         assertEquals(FieldType.KEYWORD, built);
         assertEquals(built, FieldType.KEYWORD);
@@ -80,9 +92,15 @@ public class FieldTypeTest {
     }
 
     @Test
+    void testDifferentDataTypeIsNotEqual() {
+        assertNotEquals(FieldType.KEYWORD, FieldType.INT);
+        assertNotEquals(FieldType.KEYWORD.hashCode(), FieldType.INT.hashCode());
+    }
+
+    @Test
     void testDifferentFlagIsNotEqual() {
-        FieldType docValuesOnText = new FieldType(true, true, true, true, false, true);
-        FieldType withoutNorms = new FieldType(true, true, true, false, false, false);
+        FieldType docValuesOnText = new FieldType(DataType.STRING, true, true, true, true, false, true);
+        FieldType withoutNorms = new FieldType(DataType.STRING, true, true, true, false, false, false);
 
         assertNotEquals(FieldType.TEXT, docValuesOnText);
         assertNotEquals(FieldType.TEXT, withoutNorms);
@@ -102,30 +120,30 @@ public class FieldTypeTest {
 
     @Test
     void testIndexedOnlyIsValid() {
-        FieldType type = new FieldType(true, false, false, false, false, false);
+        FieldType type = new FieldType(DataType.STRING, true, false, false, false, false, false);
 
-        assertFlags(type, true, false, false, false, false, false);
+        assertFlags(type, DataType.STRING, true, false, false, false, false, false);
     }
 
     @Test
     void testTokenizedWithoutPositionsIsValid() {
-        FieldType type = new FieldType(true, true, false, false, false, false);
+        FieldType type = new FieldType(DataType.STRING, true, true, false, false, false, false);
 
-        assertFlags(type, true, true, false, false, false, false);
+        assertFlags(type, DataType.STRING, true, true, false, false, false, false);
     }
 
     @Test
     void testNormsWithoutTokenizingIsValid() {
-        FieldType type = new FieldType(true, false, false, true, false, false);
+        FieldType type = new FieldType(DataType.STRING, true, false, false, true, false, false);
 
-        assertFlags(type, true, false, false, true, false, false);
+        assertFlags(type, DataType.STRING, true, false, false, true, false, false);
     }
 
     @Test
     void testTokenizedWithoutIndexedThrows() {
         IllegalArgumentException ex = assertThrows(
                 IllegalArgumentException.class,
-                () -> new FieldType(false, true, false, false, true, false)
+                () -> new FieldType(DataType.STRING, false, true, false, false, true, false)
         );
 
         assertEquals("A tokenized field must be indexed", ex.getMessage());
@@ -135,7 +153,7 @@ public class FieldTypeTest {
     void testPositionsWithoutIndexedThrows() {
         IllegalArgumentException ex = assertThrows(
                 IllegalArgumentException.class,
-                () -> new FieldType(false, false, true, false, true, false)
+                () -> new FieldType(DataType.STRING, false, false, true, false, true, false)
         );
 
         assertEquals("A field with positions must be indexed", ex.getMessage());
@@ -145,7 +163,7 @@ public class FieldTypeTest {
     void testNormsWithoutIndexedThrows() {
         IllegalArgumentException ex = assertThrows(
                 IllegalArgumentException.class,
-                () -> new FieldType(false, false, false, true, true, false)
+                () -> new FieldType(DataType.STRING, false, false, false, true, true, false)
         );
 
         assertEquals("A field with norms must be indexed", ex.getMessage());

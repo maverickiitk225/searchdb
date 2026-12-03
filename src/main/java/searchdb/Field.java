@@ -2,13 +2,13 @@ package searchdb;
 
 import java.util.Objects;
 
-public final class Field {
+public final class Field<T> {
 
     private final String name;
-    private final String value;
+    private final T value;
     private final FieldType type;
 
-    public Field(String name, String value, FieldType type) {
+    public Field(String name, T value, FieldType type) {
         this.name = Objects.requireNonNull(name, "Field name");
         this.value = Objects.requireNonNull(value, "Field value");
         this.type = Objects.requireNonNull(type, "Field type");
@@ -18,13 +18,32 @@ public final class Field {
                     "Field name cannot be empty"
             );
         }
+        validateValue(value, type.dataType()) ;
+    }
+
+
+    private static void validateValue(Object value, DataType dataType) {
+        boolean valid = switch (dataType) {
+        case STRING  -> value instanceof String;
+        case INTEGER     -> value instanceof Integer;
+        case FLOAT   -> value instanceof Float;
+        case DOUBLE  -> value instanceof Double;
+        case BOOLEAN -> value instanceof Boolean;
+        case BINARY  -> value instanceof BytesRef;
+    };
+
+        if (!valid) {
+            throw new IllegalArgumentException(
+                    "Value does not match data type: " + dataType
+            );
+        }
     }
 
     public String name() {
         return name;
     }
 
-    public String value() {
+    public T value() {
         return value;
     }
 

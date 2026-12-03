@@ -9,11 +9,11 @@ public class FieldTest {
 
     @Test
     void testConstructorRoundTripsNameValueAndType() {
-        Field field = new Field("title", "hello", FieldType.STORED);
+        Field field = new Field("title", "hello", FieldType.KEYWORD);
 
         assertEquals("title", field.name());
         assertEquals("hello", field.value());
-        assertSame(FieldType.STORED, field.type());
+        assertSame(FieldType.KEYWORD, field.type());
     }
 
     @Test

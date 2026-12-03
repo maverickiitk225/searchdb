@@ -1,6 +1,7 @@
 package searchdb;
 
 public record FieldType(
+    DataType dataType,
     boolean indexed,
     boolean tokenized,
     boolean positions,
@@ -10,16 +11,31 @@ public record FieldType(
 ) {
 
 public static final FieldType TEXT =
-        new FieldType(true, true, true, true, false, false);
+        new FieldType(DataType.STRING, true, true, true, true, false, false);
+
+public static final FieldType INT = 
+        new FieldType(DataType.INTEGER, true, false, false, false, false, false);
+
+public static final FieldType DOUBLE =
+        new FieldType(DataType.DOUBLE,
+                    true, false, false, false, false, false);
+
+public static final FieldType FLOAT =
+        new FieldType(DataType.FLOAT,
+                    true, false, false, false, false, false);
+
+public static final FieldType BOOLEAN =
+        new FieldType(DataType.BOOLEAN,
+                    true, false, false, false, false, false);
+
+public static final FieldType BINARY = 
+        new FieldType(DataType.BINARY, 
+            true, false, false, false, false, false
+        );
 
 public static final FieldType KEYWORD =
-        new FieldType(true, false, false, false, false, false);
+        new FieldType(DataType.STRING, true, false, false, false, false, false);
 
-public static final FieldType STORED =
-        new FieldType(false, false, false, false, true, false);
-
-public static final FieldType DOC_VALUES =
-        new FieldType(false, false, false, false, false, true);
 
 public static final FieldType STORED_TEXT = TEXT.withStored();
 
@@ -47,6 +63,7 @@ public FieldType {
 
 public FieldType withStored() {
     return new FieldType(
+            dataType,
             indexed,
             tokenized,
             positions,
