@@ -8,10 +8,23 @@ import java.util.List;
 import java.util.Objects;
 
 public final class Document implements Iterable<Field<?>> {
+    private final String id;
     private final List<Field<?>> fields = new ArrayList<>();
 
     public void add(Field<?> field) {
         fields.add(Objects.requireNonNull(field, "Field"));
+    }
+
+    public Document(String id) {
+        this.id = Objects.requireNonNull(id, "Document id cannot be null");
+        if(id.isBlank()){   
+            throw new IllegalArgumentException("Document id cannot be empty");
+        }
+
+    }
+
+    public String id() {
+        return id;
     }
 
     public Field<?> getField(String name) {
