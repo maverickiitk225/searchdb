@@ -1,6 +1,7 @@
 package searchdb.search;
 
 import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.List;
 import java.util.Locale;
 import java.util.Random;
@@ -11,6 +12,8 @@ import searchdb.document.Field;
 import searchdb.document.FieldType;
 import searchdb.document.Term;
 import searchdb.index.MemoryIndex;
+import searchdb.index.ScoreDoc;
+import searchdb.index.TopDocs;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
@@ -22,6 +25,11 @@ import org.junit.jupiter.api.Test;
 public class IndexSearcherTest {
 
     private static final long RANDOM_SEED = 20260304L;
+
+    private static final Comparator<ScoreDoc> BEST_FIRST =
+            Comparator.comparingDouble(ScoreDoc::score)
+                    .reversed()
+                    .thenComparingInt(ScoreDoc::docId);
 
     private static final FieldType STORED_ONLY = new FieldType(
             DataType.STRING, false, false, false, false, true, false);
@@ -58,6 +66,10 @@ public class IndexSearcherTest {
         return index;
     }
 
+    private static TopDocs hits(long totalHits, ScoreDoc... scoreDocs) {
+        return new TopDocs(totalHits, List.of(scoreDocs));
+    }
+
     private static int countToken(String value, String term, boolean tokenized) {
         if (!tokenized) {
             return value.equals(term) ? 1 : 0;
@@ -72,13 +84,14 @@ public class IndexSearcherTest {
         return count;
     }
 
-    private static List<Integer> scan(
+    private static TopDocs scan(
             List<Document> documents,
             String field,
             String term,
-            boolean tokenized
+            boolean tokenized,
+            int topK
     ) {
-        List<Integer> hits = new ArrayList<>();
+        List<ScoreDoc> hits = new ArrayList<>();
         for (int docId = 0; docId < documents.size(); docId++) {
             int freq = 0;
             for (Field<?> candidate : documents.get(docId).getFields(field)) {
@@ -88,10 +101,15 @@ public class IndexSearcherTest {
                 }
             }
             if (freq > 0) {
-                hits.add(docId);
+                hits.add(new ScoreDoc(docId, freq));
             }
         }
-        return hits;
+        hits.sort(BEST_FIRST);
+        long totalHits = hits.size();
+        if (hits.size() > topK) {
+            hits = hits.subList(0, topK);
+        }
+        return new TopDocs(totalHits, hits);
     }
 
     private static void assertStoredCopy(Document source, Document stored) {
@@ -131,7 +149,19 @@ public class IndexSearcherTest {
 
         NullPointerException ex = assertThrows(
                 NullPointerException.class,
-                () -> searcher.search(null)
+                () -> searcher.search(null, 1)
+        );
+
+        assertEquals("Query cannot be null", ex.getMessage());
+    }
+
+    @Test
+    void testNullQueryIsRejectedBeforeTopK() {
+        IndexSearcher searcher = new IndexSearcher(new MemoryIndex());
+
+        NullPointerException ex = assertThrows(
+                NullPointerException.class,
+                () -> searcher.search(null, 0)
         );
 
         assertEquals("Query cannot be null", ex.getMessage());
@@ -143,17 +173,48 @@ public class IndexSearcherTest {
 
         UnsupportedOperationException ex = assertThrows(
                 UnsupportedOperationException.class,
-                () -> searcher.search(new OtherQuery())
+                () -> searcher.search(new OtherQuery(), 1)
         );
 
         assertEquals("Unsupported query type: OtherQuery", ex.getMessage());
     }
 
     @Test
+    void testZeroTopKThrows() {
+        IndexSearcher searcher = new IndexSearcher(
+                indexWith(document("a", text("title", "red")))
+        );
+
+        IllegalArgumentException ex = assertThrows(
+                IllegalArgumentException.class,
+                () -> searcher.search(new TermQuery(new Term("title", "red")), 0)
+        );
+
+        assertEquals("topK must be positive", ex.getMessage());
+    }
+
+    @Test
+    void testNegativeTopKThrows() {
+        IndexSearcher searcher = new IndexSearcher(
+                indexWith(document("a", text("title", "red")))
+        );
+
+        IllegalArgumentException ex = assertThrows(
+                IllegalArgumentException.class,
+                () -> searcher.search(new TermQuery(new Term("title", "red")), -1)
+        );
+
+        assertEquals("topK must be positive", ex.getMessage());
+    }
+
+    @Test
     void testEmptyIndexReturnsNoHits() {
         IndexSearcher searcher = new IndexSearcher(new MemoryIndex());
 
-        assertEquals(List.of(), searcher.search(new TermQuery(new Term("title", "red"))));
+        assertEquals(
+                new TopDocs(0, List.of()),
+                searcher.search(new TermQuery(new Term("title", "red")), 10)
+        );
     }
 
     @Test
@@ -161,11 +222,14 @@ public class IndexSearcherTest {
         MemoryIndex index = indexWith(document("a", text("title", "blue")));
         IndexSearcher searcher = new IndexSearcher(index);
 
-        assertEquals(List.of(), searcher.search(new TermQuery(new Term("title", "red"))));
+        assertEquals(
+                new TopDocs(0, List.of()),
+                searcher.search(new TermQuery(new Term("title", "red")), 10)
+        );
     }
 
     @Test
-    void testTermQueryReturnsDocIdsInAscendingOrder() {
+    void testEqualScoresReturnSmallerDocIdFirst() {
         MemoryIndex index = indexWith(
                 document("a", text("title", "red")),
                 document("b", text("title", "blue")),
@@ -174,8 +238,85 @@ public class IndexSearcherTest {
         IndexSearcher searcher = new IndexSearcher(index);
 
         assertEquals(
-                List.of(0, 2),
-                searcher.search(new TermQuery(new Term("title", "red")))
+                hits(2, new ScoreDoc(0, 1f), new ScoreDoc(2, 1f)),
+                searcher.search(new TermQuery(new Term("title", "red")), 10)
+        );
+    }
+
+    @Test
+    void testHigherFrequencyRanksFirst() {
+        MemoryIndex index = indexWith(
+                document("a", text("title", "red")),
+                document("b", text("title", "red red red")),
+                document("c", text("title", "red red"))
+        );
+        IndexSearcher searcher = new IndexSearcher(index);
+
+        assertEquals(
+                hits(
+                        3,
+                        new ScoreDoc(1, 3f),
+                        new ScoreDoc(2, 2f),
+                        new ScoreDoc(0, 1f)
+                ),
+                searcher.search(new TermQuery(new Term("title", "red")), 10)
+        );
+    }
+
+    @Test
+    void testTopKKeepsTheBestHitAndCountsEveryMatch() {
+        MemoryIndex index = indexWith(
+                document("a", text("title", "red red")),
+                document("b", text("title", "red")),
+                document("c", text("title", "red red red"))
+        );
+        IndexSearcher searcher = new IndexSearcher(index);
+
+        assertEquals(
+                hits(3, new ScoreDoc(2, 3f)),
+                searcher.search(new TermQuery(new Term("title", "red")), 1)
+        );
+    }
+
+    @Test
+    void testTopKBreaksScoreTiesByDocId() {
+        MemoryIndex index = indexWith(
+                document("a", text("title", "red red")),
+                document("b", text("title", "red")),
+                document("c", text("title", "red red"))
+        );
+        IndexSearcher searcher = new IndexSearcher(index);
+
+        assertEquals(
+                hits(3, new ScoreDoc(0, 2f)),
+                searcher.search(new TermQuery(new Term("title", "red")), 1)
+        );
+    }
+
+    @Test
+    void testTopKEqualToHitCountReturnsEveryHit() {
+        MemoryIndex index = indexWith(
+                document("a", text("title", "red")),
+                document("b", text("title", "red red"))
+        );
+        IndexSearcher searcher = new IndexSearcher(index);
+
+        assertEquals(
+                hits(2, new ScoreDoc(1, 2f), new ScoreDoc(0, 1f)),
+                searcher.search(new TermQuery(new Term("title", "red")), 2)
+        );
+    }
+
+    @Test
+    void testTopKLargerThanHitCountReturnsEveryHit() {
+        MemoryIndex index = indexWith(
+                document("a", text("title", "red"))
+        );
+        IndexSearcher searcher = new IndexSearcher(index);
+
+        assertEquals(
+                hits(1, new ScoreDoc(0, 1f)),
+                searcher.search(new TermQuery(new Term("title", "red")), 10)
         );
     }
 
@@ -188,8 +329,8 @@ public class IndexSearcherTest {
         IndexSearcher searcher = new IndexSearcher(index);
 
         assertEquals(
-                List.of(1),
-                searcher.search(new TermQuery(new Term("title", "red")))
+                hits(1, new ScoreDoc(1, 1f)),
+                searcher.search(new TermQuery(new Term("title", "red")), 10)
         );
     }
 
@@ -201,8 +342,8 @@ public class IndexSearcherTest {
         IndexSearcher searcher = new IndexSearcher(index);
 
         assertEquals(
-                List.of(0),
-                searcher.search(new TermQuery(new Term("title", "red")))
+                hits(1, new ScoreDoc(0, 3f)),
+                searcher.search(new TermQuery(new Term("title", "red")), 10)
         );
     }
 
@@ -214,8 +355,8 @@ public class IndexSearcherTest {
         IndexSearcher searcher = new IndexSearcher(index);
 
         assertEquals(
-                List.of(0),
-                searcher.search(new TermQuery(new Term("title", "red")))
+                hits(1, new ScoreDoc(0, 1f)),
+                searcher.search(new TermQuery(new Term("title", "red")), 10)
         );
     }
 
@@ -227,8 +368,8 @@ public class IndexSearcherTest {
         IndexSearcher searcher = new IndexSearcher(index);
 
         assertEquals(
-                List.of(),
-                searcher.search(new TermQuery(new Term("title", "Red")))
+                new TopDocs(0, List.of()),
+                searcher.search(new TermQuery(new Term("title", "Red")), 10)
         );
     }
 
@@ -240,8 +381,8 @@ public class IndexSearcherTest {
         IndexSearcher searcher = new IndexSearcher(index);
 
         assertEquals(
-                List.of(),
-                searcher.search(new TermQuery(new Term("title", "red shoes")))
+                new TopDocs(0, List.of()),
+                searcher.search(new TermQuery(new Term("title", "red shoes")), 10)
         );
     }
 
@@ -254,12 +395,12 @@ public class IndexSearcherTest {
         IndexSearcher searcher = new IndexSearcher(index);
 
         assertEquals(
-                List.of(0),
-                searcher.search(new TermQuery(new Term("brand", "Nike")))
+                hits(1, new ScoreDoc(0, 1f)),
+                searcher.search(new TermQuery(new Term("brand", "Nike")), 10)
         );
         assertEquals(
-                List.of(1),
-                searcher.search(new TermQuery(new Term("brand", "nike")))
+                hits(1, new ScoreDoc(1, 1f)),
+                searcher.search(new TermQuery(new Term("brand", "nike")), 10)
         );
     }
 
@@ -272,8 +413,8 @@ public class IndexSearcherTest {
         IndexSearcher searcher = new IndexSearcher(index);
 
         assertEquals(
-                List.of(1),
-                searcher.search(new TermQuery(new Term("title", "red")))
+                hits(1, new ScoreDoc(1, 1f)),
+                searcher.search(new TermQuery(new Term("title", "red")), 10)
         );
     }
 
@@ -285,8 +426,8 @@ public class IndexSearcherTest {
         IndexSearcher searcher = new IndexSearcher(index);
 
         assertEquals(
-                List.of(),
-                searcher.search(new TermQuery(new Term("note", "internal")))
+                new TopDocs(0, List.of()),
+                searcher.search(new TermQuery(new Term("note", "internal")), 10)
         );
     }
 
@@ -298,8 +439,8 @@ public class IndexSearcherTest {
         IndexSearcher searcher = new IndexSearcher(index);
 
         assertEquals(
-                List.of(0),
-                searcher.search(new TermQuery(new Term("title", "red")))
+                hits(1, new ScoreDoc(0, 1f)),
+                searcher.search(new TermQuery(new Term("title", "red")), 10)
         );
         assertTrue(searcher.document(0).isEmpty());
     }
@@ -308,33 +449,39 @@ public class IndexSearcherTest {
     void testSearchResultRejectsModification() {
         MemoryIndex index = indexWith(document("a", text("title", "red")));
         IndexSearcher searcher = new IndexSearcher(index);
-        List<Integer> hits = searcher.search(new TermQuery(new Term("title", "red")));
+        TopDocs topDocs = searcher.search(new TermQuery(new Term("title", "red")), 10);
 
-        assertThrows(UnsupportedOperationException.class, () -> hits.add(1));
-        assertEquals(List.of(0), hits);
+        assertThrows(
+                UnsupportedOperationException.class,
+                () -> topDocs.scoreDocs().add(new ScoreDoc(1, 1f))
+        );
+        assertEquals(hits(1, new ScoreDoc(0, 1f)), topDocs);
     }
 
     @Test
     void testMissingTermResultRejectsModification() {
         IndexSearcher searcher = new IndexSearcher(new MemoryIndex());
-        List<Integer> hits = searcher.search(new TermQuery(new Term("title", "red")));
+        TopDocs topDocs = searcher.search(new TermQuery(new Term("title", "red")), 10);
 
-        assertThrows(UnsupportedOperationException.class, () -> hits.add(0));
-        assertEquals(List.of(), hits);
+        assertThrows(
+                UnsupportedOperationException.class,
+                () -> topDocs.scoreDocs().add(new ScoreDoc(0, 1f))
+        );
+        assertEquals(new TopDocs(0, List.of()), topDocs);
     }
 
     @Test
     void testLaterAddDoesNotChangeEarlierResult() {
         MemoryIndex index = indexWith(document("a", text("title", "red")));
         IndexSearcher searcher = new IndexSearcher(index);
-        List<Integer> first = searcher.search(new TermQuery(new Term("title", "red")));
+        TopDocs first = searcher.search(new TermQuery(new Term("title", "red")), 10);
 
         index.addDocument(document("b", text("title", "red")));
 
-        assertEquals(List.of(0), first);
+        assertEquals(hits(1, new ScoreDoc(0, 1f)), first);
         assertEquals(
-                List.of(0, 1),
-                searcher.search(new TermQuery(new Term("title", "red")))
+                hits(2, new ScoreDoc(0, 1f), new ScoreDoc(1, 1f)),
+                searcher.search(new TermQuery(new Term("title", "red")), 10)
         );
     }
 
@@ -477,10 +624,12 @@ public class IndexSearcherTest {
             String term,
             boolean tokenized
     ) {
-        assertEquals(
-                scan(documents, field, term, tokenized),
-                searcher.search(new TermQuery(new Term(field, term))),
-                field + ":" + term
-        );
+        for (int topK : new int[] {1, 2, documents.size()}) {
+            assertEquals(
+                    scan(documents, field, term, tokenized, topK),
+                    searcher.search(new TermQuery(new Term(field, term)), topK),
+                    field + ":" + term + " topK=" + topK
+            );
+        }
     }
 }
