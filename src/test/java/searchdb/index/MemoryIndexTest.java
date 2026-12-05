@@ -13,6 +13,7 @@ import searchdb.document.Document;
 import searchdb.document.Field;
 import searchdb.document.FieldType;
 import searchdb.document.Term;
+import searchdb.util.BytesRef;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -36,6 +37,27 @@ public class MemoryIndexTest {
 
     private static final FieldType NORMS_KEYWORD = new FieldType(
             DataType.STRING, true, false, false, true, false, false);
+
+    private static final FieldType DOC_VALUES_INT = new FieldType(
+            DataType.INTEGER, false, false, false, false, false, true);
+
+    private static final FieldType DOC_VALUES_FLOAT = new FieldType(
+            DataType.FLOAT, false, false, false, false, false, true);
+
+    private static final FieldType DOC_VALUES_DOUBLE = new FieldType(
+            DataType.DOUBLE, false, false, false, false, false, true);
+
+    private static final FieldType DOC_VALUES_BOOLEAN = new FieldType(
+            DataType.BOOLEAN, false, false, false, false, false, true);
+
+    private static final FieldType DOC_VALUES_STRING = new FieldType(
+            DataType.STRING, false, false, false, false, false, true);
+
+    private static final FieldType DOC_VALUES_BINARY = new FieldType(
+            DataType.BINARY, false, false, false, false, false, true);
+
+    private static final FieldType INDEXED_DOC_VALUES_TEXT = new FieldType(
+            DataType.STRING, true, true, true, true, false, true);
 
     private record Posting(int docId, int freq) {
     }
@@ -1292,5 +1314,633 @@ public class MemoryIndexTest {
         assertEquals("Iterator is not positioned on a term", ex.getMessage());
         assertTrue(terms.next());
         assertEquals(new Term("title", "red"), terms.term());
+    }
+
+    private record ExpectedDocValue(DataType type, Object value) {
+    }
+
+    private static ExpectedDocValue scanDocValue(Document document, String field) {
+        ExpectedDocValue found = null;
+        for (Field<?> candidate : document.getFields(field)) {
+            if (!candidate.type().docValues()) {
+                continue;
+            }
+            assertNull(found, field);
+            found = new ExpectedDocValue(
+                    candidate.type().dataType(),
+                    candidate.value()
+            );
+        }
+        return found;
+    }
+
+    private static void assertDocValue(ExpectedDocValue expected, DocValues values) {
+        switch (expected.type()) {
+            case INTEGER -> assertEquals(expected.value(), values.intValue());
+            case FLOAT -> assertEquals(
+                    0,
+                    Float.compare((Float) expected.value(), values.floatValue())
+            );
+            case DOUBLE -> assertEquals(
+                    0,
+                    Double.compare((Double) expected.value(), values.doubleValue())
+            );
+            case BOOLEAN -> assertEquals(expected.value(), values.booleanValue());
+            case STRING -> assertEquals(expected.value(), values.stringValue());
+            case BINARY -> assertEquals(expected.value(), values.binaryValue());
+        }
+    }
+
+    private static void assertDocValueColumn(
+            MemoryIndex index,
+            List<Document> documents,
+            String field
+    ) {
+        boolean any = false;
+        for (Document document : documents) {
+            if (scanDocValue(document, field) != null) {
+                any = true;
+                break;
+            }
+        }
+
+        DocValues values = index.docValues(field);
+        if (!any) {
+            assertNull(values, field);
+            return;
+        }
+
+        assertNotNull(values, field);
+        for (int docId = 0; docId < documents.size(); docId++) {
+            ExpectedDocValue expected = scanDocValue(documents.get(docId), field);
+            if (expected == null) {
+                assertFalse(values.advanceExact(docId), field + " doc " + docId);
+                assertEquals(docId, values.docId(), field);
+                continue;
+            }
+            assertEquals(expected.type(), values.type(), field);
+            assertTrue(values.advanceExact(docId), field + " doc " + docId);
+            assertEquals(docId, values.docId(), field);
+            assertDocValue(expected, values);
+        }
+    }
+
+    @Test
+    void testIntDocValueRoundTrips() {
+        MemoryIndex index = new MemoryIndex();
+        index.addDocument(document("a", new Field<>("price", 12, DOC_VALUES_INT)));
+
+        DocValues values = index.docValues("price");
+
+        assertNotNull(values);
+        assertEquals(DataType.INTEGER, values.type());
+        assertEquals(-1, values.docId());
+        assertTrue(values.advanceExact(0));
+        assertEquals(0, values.docId());
+        assertEquals(12, values.intValue());
+    }
+
+    @Test
+    void testZeroIntDocValueIsPresent() {
+        MemoryIndex index = new MemoryIndex();
+        index.addDocument(document("a", new Field<>("price", 0, DOC_VALUES_INT)));
+
+        DocValues values = index.docValues("price");
+
+        assertTrue(values.advanceExact(0));
+        assertEquals(0, values.intValue());
+    }
+
+    @Test
+    void testMinAndMaxIntDocValues() {
+        MemoryIndex index = new MemoryIndex();
+        index.addDocument(document(
+                "a",
+                new Field<>("price", Integer.MIN_VALUE, DOC_VALUES_INT)
+        ));
+        index.addDocument(document(
+                "b",
+                new Field<>("price", Integer.MAX_VALUE, DOC_VALUES_INT)
+        ));
+
+        DocValues values = index.docValues("price");
+
+        assertTrue(values.advanceExact(0));
+        assertEquals(Integer.MIN_VALUE, values.intValue());
+        assertTrue(values.advanceExact(1));
+        assertEquals(Integer.MAX_VALUE, values.intValue());
+    }
+
+    @Test
+    void testFloatDocValueRoundTrips() {
+        MemoryIndex index = new MemoryIndex();
+        index.addDocument(document("a", new Field<>("weight", 1.5f, DOC_VALUES_FLOAT)));
+        index.addDocument(document("b", new Field<>("weight", Float.NaN, DOC_VALUES_FLOAT)));
+
+        DocValues values = index.docValues("weight");
+
+        assertEquals(DataType.FLOAT, values.type());
+        assertTrue(values.advanceExact(0));
+        assertEquals(0, Float.compare(1.5f, values.floatValue()));
+        assertTrue(values.advanceExact(1));
+        assertEquals(0, Float.compare(Float.NaN, values.floatValue()));
+    }
+
+    @Test
+    void testDoubleDocValueRoundTrips() {
+        MemoryIndex index = new MemoryIndex();
+        index.addDocument(document("a", new Field<>("rating", 2.5d, DOC_VALUES_DOUBLE)));
+        index.addDocument(document("b", new Field<>("rating", Double.NaN, DOC_VALUES_DOUBLE)));
+
+        DocValues values = index.docValues("rating");
+
+        assertEquals(DataType.DOUBLE, values.type());
+        assertTrue(values.advanceExact(0));
+        assertEquals(0, Double.compare(2.5d, values.doubleValue()));
+        assertTrue(values.advanceExact(1));
+        assertEquals(0, Double.compare(Double.NaN, values.doubleValue()));
+    }
+
+    @Test
+    void testBooleanDocValueRoundTrips() {
+        MemoryIndex index = new MemoryIndex();
+        index.addDocument(document("a", new Field<>("inStock", true, DOC_VALUES_BOOLEAN)));
+
+        DocValues values = index.docValues("inStock");
+
+        assertEquals(DataType.BOOLEAN, values.type());
+        assertTrue(values.advanceExact(0));
+        assertTrue(values.booleanValue());
+    }
+
+    @Test
+    void testFalseBooleanDocValueIsPresent() {
+        MemoryIndex index = new MemoryIndex();
+        index.addDocument(document("a", new Field<>("inStock", false, DOC_VALUES_BOOLEAN)));
+        index.addDocument(document("b", text("title", "red")));
+
+        DocValues values = index.docValues("inStock");
+
+        assertTrue(values.advanceExact(0));
+        assertFalse(values.booleanValue());
+        assertFalse(values.advanceExact(1));
+    }
+
+    @Test
+    void testEmptyStringDocValueIsPresent() {
+        MemoryIndex index = new MemoryIndex();
+        index.addDocument(document("a", new Field<>("label", "", DOC_VALUES_STRING)));
+
+        DocValues values = index.docValues("label");
+
+        assertTrue(values.advanceExact(0));
+        assertEquals("", values.stringValue());
+    }
+
+    @Test
+    void testStringDocValueKeepsOriginalText() {
+        MemoryIndex index = new MemoryIndex();
+        index.addDocument(document("a", new Field<>("label", "Red", DOC_VALUES_STRING)));
+
+        DocValues values = index.docValues("label");
+
+        assertEquals(DataType.STRING, values.type());
+        assertTrue(values.advanceExact(0));
+        assertEquals("Red", values.stringValue());
+    }
+
+    @Test
+    void testBinaryDocValueCopiesTheSlice() {
+        byte[] bytes = {9, 1, 2, 9};
+        BytesRef slice = new BytesRef(bytes, 1, 2);
+        MemoryIndex index = new MemoryIndex();
+        index.addDocument(document("a", new Field<>("code", slice, DOC_VALUES_BINARY)));
+        bytes[1] = 7;
+
+        DocValues values = index.docValues("code");
+
+        assertEquals(DataType.BINARY, values.type());
+        assertTrue(values.advanceExact(0));
+        assertEquals(new BytesRef(new byte[] {1, 2}), values.binaryValue());
+    }
+
+    @Test
+    void testBinaryDocValueReadIsIndependent() {
+        MemoryIndex index = new MemoryIndex();
+        index.addDocument(document(
+                "a",
+                new Field<>("code", new BytesRef(new byte[] {1, 2}), DOC_VALUES_BINARY)
+        ));
+
+        DocValues values = index.docValues("code");
+        assertTrue(values.advanceExact(0));
+        BytesRef first = values.binaryValue();
+        first.bytes[0] = 9;
+        BytesRef second = values.binaryValue();
+
+        assertNotSame(first, second);
+        assertEquals(new BytesRef(new byte[] {1, 2}), second);
+    }
+
+    @Test
+    void testMissingDocValueOnALaterDocument() {
+        MemoryIndex index = new MemoryIndex();
+        index.addDocument(document("a", new Field<>("price", 4, DOC_VALUES_INT)));
+        index.addDocument(document("b", text("title", "red")));
+
+        DocValues values = index.docValues("price");
+
+        assertFalse(values.advanceExact(1));
+        assertEquals(1, values.docId());
+        assertTrue(values.advanceExact(0));
+        assertEquals(4, values.intValue());
+    }
+
+    @Test
+    void testOmittedFieldHasNoColumn() {
+        MemoryIndex index = new MemoryIndex();
+        index.addDocument(document("a", new Field<>("price", 4, DOC_VALUES_INT)));
+
+        assertNull(index.docValues("label"));
+    }
+
+    @Test
+    void testEmptyIndexDocValuesReturnsNull() {
+        MemoryIndex index = new MemoryIndex();
+
+        assertNull(index.docValues("price"));
+    }
+
+    @Test
+    void testDocValuesFlagOffDoesNotStoreAColumn() {
+        MemoryIndex index = new MemoryIndex();
+        index.addDocument(document("a", new Field<>("price", 5, STORED_INT)));
+
+        assertEquals(5, index.document(0).get("price", Integer.class));
+        assertNull(index.docValues("price"));
+    }
+
+    @Test
+    void testStoredDocValueIsReturnedByDocumentAndColumn() {
+        FieldType storedPrice = new FieldType(
+                DataType.INTEGER, false, false, false, false, true, true
+        );
+        MemoryIndex index = new MemoryIndex();
+        index.addDocument(document("a", new Field<>("price", 5, storedPrice)));
+
+        assertEquals(5, index.document(0).get("price", Integer.class));
+        DocValues values = index.docValues("price");
+        assertTrue(values.advanceExact(0));
+        assertEquals(5, values.intValue());
+    }
+
+    @Test
+    void testDocValuesOnlyFieldIsOmittedFromStoredDocument() {
+        MemoryIndex index = new MemoryIndex();
+        index.addDocument(document("a", new Field<>("price", 5, DOC_VALUES_INT)));
+
+        assertTrue(index.document(0).isEmpty());
+        DocValues values = index.docValues("price");
+        assertTrue(values.advanceExact(0));
+        assertEquals(5, values.intValue());
+    }
+
+    @Test
+    void testIndexedTextDocValueKeepsTheOriginalString() {
+        MemoryIndex index = new MemoryIndex();
+        index.addDocument(document(
+                "a",
+                new Field<>("title", "Red Shoes", INDEXED_DOC_VALUES_TEXT)
+        ));
+
+        assertTrue(index.containsTerm(new Term("title", "red")));
+        assertTrue(index.containsTerm(new Term("title", "shoes")));
+        DocValues values = index.docValues("title");
+        assertTrue(values.advanceExact(0));
+        assertEquals("Red Shoes", values.stringValue());
+    }
+
+    @Test
+    void testDocValueReadersAreIndependent() {
+        MemoryIndex index = new MemoryIndex();
+        index.addDocument(document("a", new Field<>("price", 1, DOC_VALUES_INT)));
+        index.addDocument(document("b", new Field<>("price", 2, DOC_VALUES_INT)));
+
+        DocValues first = index.docValues("price");
+        DocValues second = index.docValues("price");
+
+        assertTrue(first.advanceExact(1));
+        assertEquals(2, first.intValue());
+        assertEquals(-1, second.docId());
+        assertTrue(second.advanceExact(0));
+        assertEquals(1, second.intValue());
+        assertEquals(1, first.docId());
+        assertEquals(2, first.intValue());
+    }
+
+    @Test
+    void testLaterDocumentDoesNotChangeAnEarlierDocValue() {
+        MemoryIndex index = new MemoryIndex();
+        index.addDocument(document("a", new Field<>("price", 3, DOC_VALUES_INT)));
+        DocValues values = index.docValues("price");
+
+        index.addDocument(document("b", new Field<>("price", 9, DOC_VALUES_INT)));
+
+        assertTrue(values.advanceExact(0));
+        assertEquals(3, values.intValue());
+        assertTrue(values.advanceExact(1));
+        assertEquals(9, values.intValue());
+    }
+
+    @Test
+    void testGrowKeepsEveryDocValue() {
+        MemoryIndex index = new MemoryIndex();
+        for (int docId = 0; docId < 8; docId++) {
+            index.addDocument(document(
+                    "doc-" + docId,
+                    new Field<>("price", docId * 10, DOC_VALUES_INT)
+            ));
+        }
+
+        DocValues values = index.docValues("price");
+        for (int docId = 0; docId < 8; docId++) {
+            assertTrue(values.advanceExact(docId));
+            assertEquals(docId * 10, values.intValue());
+        }
+    }
+
+    @Test
+    void testDifferentDocValueFieldsStaySeparate() {
+        MemoryIndex index = new MemoryIndex();
+        index.addDocument(document(
+                "a",
+                new Field<>("price", 5, DOC_VALUES_INT),
+                new Field<>("label", "red", DOC_VALUES_STRING)
+        ));
+
+        DocValues price = index.docValues("price");
+        DocValues label = index.docValues("label");
+
+        assertTrue(price.advanceExact(0));
+        assertEquals(5, price.intValue());
+        assertTrue(label.advanceExact(0));
+        assertEquals("red", label.stringValue());
+    }
+
+    @Test
+    void testHandWrittenDocValuesMatchStraightScan() {
+        List<Document> documents = List.of(
+                document(
+                        "a",
+                        new Field<>("price", 10, DOC_VALUES_INT),
+                        new Field<>("label", "Red", DOC_VALUES_STRING),
+                        new Field<>("inStock", true, DOC_VALUES_BOOLEAN),
+                        text("title", "Red Shoes")
+                ),
+                document(
+                        "b",
+                        new Field<>("price", 0, DOC_VALUES_INT),
+                        new Field<>("label", "", DOC_VALUES_STRING),
+                        new Field<>("weight", 1.5f, DOC_VALUES_FLOAT)
+                ),
+                document(
+                        "c",
+                        new Field<>("label", "blue", DOC_VALUES_STRING),
+                        new Field<>("rating", 2.5d, DOC_VALUES_DOUBLE),
+                        new Field<>("code", new BytesRef(new byte[] {1, 2}), DOC_VALUES_BINARY),
+                        new Field<>("note", "internal", STORED_ONLY)
+                )
+        );
+        MemoryIndex index = new MemoryIndex();
+        for (Document document : documents) {
+            index.addDocument(document);
+        }
+
+        assertDocValueColumn(index, documents, "price");
+        assertDocValueColumn(index, documents, "label");
+        assertDocValueColumn(index, documents, "inStock");
+        assertDocValueColumn(index, documents, "weight");
+        assertDocValueColumn(index, documents, "rating");
+        assertDocValueColumn(index, documents, "code");
+        assertDocValueColumn(index, documents, "title");
+        assertDocValueColumn(index, documents, "note");
+    }
+
+    @Test
+    void testRandomDocValuesMatchStraightScan() {
+        try {
+            assertRandomDocValuesMatchStraightScan(RANDOM_SEED);
+        } catch (AssertionError failure) {
+            System.out.println("seed=" + RANDOM_SEED);
+            throw failure;
+        }
+    }
+
+    private static void assertRandomDocValuesMatchStraightScan(long seed) {
+        Random random = new Random(seed);
+        String[] labels = {"Red", "red", "", "blue"};
+        List<Document> documents = new ArrayList<>();
+        MemoryIndex index = new MemoryIndex();
+
+        for (int i = 0; i < 25; i++) {
+            Document document = new Document("doc-" + i);
+            if (random.nextBoolean()) {
+                int price = i == 0 ? Integer.MIN_VALUE : random.nextInt(21) - 1;
+                document.add(new Field<>("price", price, DOC_VALUES_INT));
+            }
+            if (random.nextInt(3) > 0) {
+                document.add(new Field<>(
+                        "label",
+                        labels[random.nextInt(labels.length)],
+                        DOC_VALUES_STRING
+                ));
+            }
+            if (random.nextBoolean()) {
+                document.add(new Field<>("inStock", random.nextBoolean(), DOC_VALUES_BOOLEAN));
+            }
+            if (random.nextInt(4) == 0) {
+                float weight = random.nextBoolean() ? Float.NaN : random.nextFloat();
+                document.add(new Field<>("weight", weight, DOC_VALUES_FLOAT));
+            }
+            if (random.nextInt(4) == 0) {
+                double rating = random.nextBoolean() ? Double.NaN : random.nextDouble();
+                document.add(new Field<>("rating", rating, DOC_VALUES_DOUBLE));
+            }
+            if (random.nextInt(4) == 0) {
+                byte[] bytes = new byte[random.nextInt(4)];
+                random.nextBytes(bytes);
+                document.add(new Field<>("code", new BytesRef(bytes), DOC_VALUES_BINARY));
+            }
+            document.add(text("title", "red shoes"));
+            if (random.nextInt(4) == 0) {
+                document.add(new Field<>("note", "n" + i, STORED_ONLY));
+            }
+
+            assertEquals(i, index.addDocument(document), "seed=" + seed);
+            documents.add(document);
+        }
+
+        for (String field : List.of(
+                "price", "label", "inStock", "weight", "rating", "code", "title", "note"
+        )) {
+            assertDocValueColumn(index, documents, field);
+        }
+    }
+
+    @Test
+    void testNullDocValuesFieldThrows() {
+        MemoryIndex index = new MemoryIndex();
+
+        NullPointerException ex = assertThrows(
+                NullPointerException.class,
+                () -> index.docValues(null)
+        );
+
+        assertEquals("Field", ex.getMessage());
+    }
+
+    @Test
+    void testNegativeDocIdThrowsAndDoesNotMove() {
+        MemoryIndex index = new MemoryIndex();
+        index.addDocument(document("a", new Field<>("price", 4, DOC_VALUES_INT)));
+        DocValues values = index.docValues("price");
+
+        assertThrows(IndexOutOfBoundsException.class, () -> values.advanceExact(-1));
+
+        assertEquals(-1, values.docId());
+        assertTrue(values.advanceExact(0));
+        assertEquals(4, values.intValue());
+    }
+
+    @Test
+    void testDocIdPastEndThrows() {
+        MemoryIndex index = new MemoryIndex();
+        index.addDocument(document("a", new Field<>("price", 4, DOC_VALUES_INT)));
+        DocValues values = index.docValues("price");
+
+        assertThrows(IndexOutOfBoundsException.class, () -> values.advanceExact(1));
+        assertEquals(-1, values.docId());
+    }
+
+    @Test
+    void testValueBeforeAdvanceThrows() {
+        MemoryIndex index = new MemoryIndex();
+        index.addDocument(document("a", new Field<>("price", 4, DOC_VALUES_INT)));
+        DocValues values = index.docValues("price");
+
+        IllegalStateException ex = assertThrows(
+                IllegalStateException.class,
+                values::intValue
+        );
+
+        assertEquals("Iterator is not positioned on a value", ex.getMessage());
+    }
+
+    @Test
+    void testValueWhenMissingThrows() {
+        MemoryIndex index = new MemoryIndex();
+        index.addDocument(document("a", new Field<>("price", 4, DOC_VALUES_INT)));
+        index.addDocument(document("b", text("title", "red")));
+        DocValues values = index.docValues("price");
+
+        assertFalse(values.advanceExact(1));
+
+        IllegalStateException ex = assertThrows(
+                IllegalStateException.class,
+                values::intValue
+        );
+
+        assertEquals("Iterator is not positioned on a value", ex.getMessage());
+    }
+
+    @Test
+    void testWrongDocValueReadThrows() {
+        MemoryIndex index = new MemoryIndex();
+        index.addDocument(document(
+                "a",
+                new Field<>("price", 4, DOC_VALUES_INT),
+                new Field<>("label", "red", DOC_VALUES_STRING)
+        ));
+        DocValues price = index.docValues("price");
+        DocValues label = index.docValues("label");
+        assertTrue(price.advanceExact(0));
+        assertTrue(label.advanceExact(0));
+
+        UnsupportedOperationException intRead = assertThrows(
+                UnsupportedOperationException.class,
+                price::stringValue
+        );
+        UnsupportedOperationException stringRead = assertThrows(
+                UnsupportedOperationException.class,
+                label::intValue
+        );
+
+        assertEquals("Cannot read string from INTEGER doc values", intRead.getMessage());
+        assertEquals("Cannot read int from STRING doc values", stringRead.getMessage());
+        assertEquals(4, price.intValue());
+        assertEquals("red", label.stringValue());
+    }
+
+    @Test
+    void testDuplicateDocValuesFieldThrowsAndAddsNothing() {
+        MemoryIndex index = new MemoryIndex();
+        index.addDocument(document("a", keyword("title", "red")));
+        Document duplicate = document(
+                "b",
+                keyword("title", "blue"),
+                new Field<>("price", 1, DOC_VALUES_INT),
+                new Field<>("price", 2, DOC_VALUES_INT)
+        );
+
+        IllegalArgumentException ex = assertThrows(
+                IllegalArgumentException.class,
+                () -> index.addDocument(duplicate)
+        );
+
+        assertEquals("Duplicate doc values field: price", ex.getMessage());
+        assertEquals(1, index.numDocs());
+        assertFalse(index.containsTerm(new Term("title", "blue")));
+        assertNull(index.docValues("price"));
+    }
+
+    @Test
+    void testDocValuesTypeMismatchThrowsAndLeavesTheColumn() {
+        MemoryIndex index = new MemoryIndex();
+        index.addDocument(document("a", new Field<>("price", 3, DOC_VALUES_INT)));
+        Document mismatch = document("b", new Field<>("price", "3", DOC_VALUES_STRING));
+
+        IllegalArgumentException ex = assertThrows(
+                IllegalArgumentException.class,
+                () -> index.addDocument(mismatch)
+        );
+
+        assertEquals("Doc values type mismatch for field: price", ex.getMessage());
+        assertEquals(1, index.numDocs());
+        assertNull(index.document("b"));
+        DocValues values = index.docValues("price");
+        assertEquals(DataType.INTEGER, values.type());
+        assertTrue(values.advanceExact(0));
+        assertEquals(3, values.intValue());
+        assertThrows(IndexOutOfBoundsException.class, () -> values.advanceExact(1));
+    }
+
+    @Test
+    void testFailedAddDoesNotStoreDocValues() {
+        MemoryIndex index = new MemoryIndex();
+        Document document = document(
+                "a",
+                new Field<>("price", 5, DOC_VALUES_INT),
+                new Field<>("count", 1, FieldType.INT)
+        );
+
+        UnsupportedOperationException ex = assertThrows(
+                UnsupportedOperationException.class,
+                () -> index.addDocument(document)
+        );
+
+        assertEquals("Unsupported indexed data type: INTEGER", ex.getMessage());
+        assertEquals(0, index.numDocs());
+        assertNull(index.document("a"));
+        assertNull(index.docValues("price"));
     }
 }

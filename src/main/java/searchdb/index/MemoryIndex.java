@@ -45,6 +45,9 @@ public final class MemoryIndex {
     private final Map<String, int[]> fieldLengths =
             new HashMap<>();
 
+    private final Map<String, DocValueColumn> docValueColumns =
+            new HashMap<>();
+
     public int addDocument(Document document) {
         Objects.requireNonNull(document, "Document");
 
@@ -62,7 +65,9 @@ public final class MemoryIndex {
 
         Map<Term, Integer> termFrequencies = new HashMap<>();
         Map<String, Integer> lengths = new HashMap<>();
+        Map<String, Field<?>> docValueFields = new HashMap<>();
         collectTerms(document, termFrequencies, lengths);
+        collectDocValues(document, docValueFields);
 
         Document storedDocument = copyStoredFields(document);
 
@@ -80,6 +85,7 @@ public final class MemoryIndex {
         }
 
         storeFieldLengths(docId, lengths);
+        storeDocValues(docId, docValueFields);
 
         documents.add(storedDocument);
         documentIds.put(document.id(), docId);
@@ -154,6 +160,44 @@ public final class MemoryIndex {
         }
     }
 
+    private void collectDocValues(
+            Document document,
+            Map<String, Field<?>> collected
+    ) {
+        for (Field<?> field : document) {
+            if (!field.type().docValues()) {
+                continue;
+            }
+
+            Field<?> previous = collected.put(field.name(), field);
+            if (previous != null) {
+                throw new IllegalArgumentException(
+                        "Duplicate doc values field: " + field.name()
+                );
+            }
+
+            DocValueColumn existing = docValueColumns.get(field.name());
+            if (existing != null
+                    && existing.type() != field.type().dataType()) {
+                throw new IllegalArgumentException(
+                        "Doc values type mismatch for field: "
+                                + field.name()
+                );
+            }
+        }
+    }
+
+    private void storeDocValues(int docId, Map<String, Field<?>> collected) {
+        for (Map.Entry<String, Field<?>> entry : collected.entrySet()) {
+            Field<?> field = entry.getValue();
+            DocValueColumn column = docValueColumns.computeIfAbsent(
+                    entry.getKey(),
+                    name -> DocValueColumn.create(field.type().dataType())
+            );
+            column.add(docId, field.value());
+        }
+    }
+
     private Document copyStoredFields(Document document) {
         Document copy = new Document(document.id());
 
@@ -222,6 +266,18 @@ public final class MemoryIndex {
         }
 
         return values[docId];
+    }
+
+    public DocValues docValues(String field) {
+        Objects.requireNonNull(field, "Field");
+
+        DocValueColumn column = docValueColumns.get(field);
+
+        if (column == null) {
+            return null;
+        }
+
+        return column.reader(this::numDocs);
     }
 
     public Document document(int docId) {
