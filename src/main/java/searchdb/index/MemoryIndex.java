@@ -3,16 +3,32 @@ package searchdb.index;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
-import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 
+import searchdb.analysis.Analyzer;
+import searchdb.analysis.TokenStream;
+import searchdb.analysis.analyzers.KeywordAnalyzer;
+import searchdb.analysis.analyzers.TextAnalyzer;
 import searchdb.document.DataType;
 import searchdb.document.Document;
 import searchdb.document.Field;
 import searchdb.document.Term;
+import searchdb.util.BytesRef;
 
 public final class MemoryIndex {
+
+    private final TextAnalyzer textAnalyzer;
+    private final KeywordAnalyzer keywordAnalyzer;
+
+    public MemoryIndex(){
+        this(new TextAnalyzer(), new KeywordAnalyzer());
+    }
+
+    public MemoryIndex(TextAnalyzer textAnalyzer, KeywordAnalyzer keywordAnalyzer){
+        this.textAnalyzer = textAnalyzer;
+        this.keywordAnalyzer = keywordAnalyzer;
+    }
 
     private final Map<Term, PostingsList> invertedIndex =
             new HashMap<>();
@@ -87,29 +103,16 @@ public final class MemoryIndex {
 
         String value = (String) field.value();
 
-        if (field.type().tokenized()) {
-            String[] tokens = value
-                    .toLowerCase(Locale.ROOT)
-                    .split("\\s+");
+        Analyzer analyzer = field.type().tokenized() ? textAnalyzer : keywordAnalyzer;
 
-            for (String token : tokens) {
-                if (!token.isEmpty()) {
-                    addTerm(field.name(), token, termFrequencies);
-                }
+        try(TokenStream stream = analyzer.tokenStream(field.name(), value)) {
+            while (stream.incrementToken()) {
+                BytesRef bytes = stream.attributes().term().get() ;
+                Term term = new Term(field.name(), bytes);
+                termFrequencies.merge(term, 1, Math::addExact);
             }
-        } else {
-            addTerm(field.name(), value, termFrequencies);
         }
-    }
 
-    private void addTerm(
-            String fieldName,
-            String value,
-            Map<Term, Integer> termFrequencies
-    ) {
-        Term term = new Term(fieldName, value);
-
-        termFrequencies.merge(term, 1, Math::addExact);
     }
 
     private Document copyStoredFields(Document document) {
