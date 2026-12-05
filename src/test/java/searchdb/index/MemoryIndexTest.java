@@ -32,6 +32,9 @@ public class MemoryIndexTest {
     private static final FieldType STORED_INT = new FieldType(
             DataType.INTEGER, false, false, false, false, true, false);
 
+    private static final FieldType NORMS_KEYWORD = new FieldType(
+            DataType.STRING, true, false, false, true, false, false);
+
     private record Posting(int docId, int freq) {
     }
 
@@ -117,6 +120,30 @@ public class MemoryIndexTest {
             }
         }
         return hits;
+    }
+
+    private static int scanFieldLength(Document document, String field) {
+        int length = 0;
+
+        for (Field<?> candidate : document.getFields(field)) {
+            if (!candidate.type().norms()
+                    || !(candidate.value() instanceof String value)) {
+                continue;
+            }
+
+            if (!candidate.type().tokenized()) {
+                length++;
+                continue;
+            }
+
+            for (String token : value.toLowerCase(Locale.ROOT).split("\\s+")) {
+                if (!token.isEmpty()) {
+                    length++;
+                }
+            }
+        }
+
+        return length;
     }
 
     private static Set<Term> scanTerms(
@@ -509,6 +536,12 @@ public class MemoryIndexTest {
         Document third = index.document("c");
         assertEquals("c", third.id());
         assertTrue(third.isEmpty());
+
+        for (int i = 0; i < documents.size(); i++) {
+            assertEquals(scanFieldLength(documents.get(i), "title"), index.fieldLength("title", i));
+            assertEquals(scanFieldLength(documents.get(i), "brand"), index.fieldLength("brand", i));
+            assertEquals(scanFieldLength(documents.get(i), "note"), index.fieldLength("note", i));
+        }
     }
 
     @Test
@@ -570,6 +603,21 @@ public class MemoryIndexTest {
         for (int i = 0; i < documents.size(); i++) {
             assertStoredCopy(documents.get(i), index.document(i));
             assertStoredCopy(documents.get(i), index.document(documents.get(i).id()));
+            assertEquals(
+                    scanFieldLength(documents.get(i), "title"),
+                    index.fieldLength("title", i),
+                    "title seed=" + seed
+            );
+            assertEquals(
+                    scanFieldLength(documents.get(i), "brand"),
+                    index.fieldLength("brand", i),
+                    "brand seed=" + seed
+            );
+            assertEquals(
+                    scanFieldLength(documents.get(i), "note"),
+                    index.fieldLength("note", i),
+                    "note seed=" + seed
+            );
         }
     }
 
@@ -699,6 +747,219 @@ public class MemoryIndexTest {
         );
 
         assertEquals("Term", ex.getMessage());
+    }
+
+    @Test
+    void testTextFieldLengthCountsTokens() {
+        MemoryIndex index = new MemoryIndex();
+        index.addDocument(document("a", text("title", "the cat sat")));
+
+        assertEquals(3, index.fieldLength("title", 0));
+    }
+
+    @Test
+    void testSingleTokenFieldLengthIsOne() {
+        MemoryIndex index = new MemoryIndex();
+        index.addDocument(document("a", text("title", "cat")));
+
+        assertEquals(1, index.fieldLength("title", 0));
+    }
+
+    @Test
+    void testRepeatedTokenCountsTowardFieldLength() {
+        MemoryIndex index = new MemoryIndex();
+        index.addDocument(document("a", text("title", "the the")));
+
+        assertEquals(2, index.fieldLength("title", 0));
+    }
+
+    @Test
+    void testWhitespaceOnlyTextHasZeroFieldLength() {
+        MemoryIndex index = new MemoryIndex();
+        index.addDocument(document("a", text("title", "   ")));
+
+        assertEquals(0, index.fieldLength("title", 0));
+    }
+
+    @Test
+    void testEmptyDocumentFieldLengthIsZero() {
+        MemoryIndex index = new MemoryIndex();
+        index.addDocument(document("a"));
+
+        assertEquals(0, index.fieldLength("title", 0));
+    }
+
+    @Test
+    void testRepeatedFieldSumsFieldLength() {
+        MemoryIndex index = new MemoryIndex();
+        index.addDocument(document(
+                "a",
+                text("title", "hello world"),
+                text("title", "hello")
+        ));
+
+        assertEquals(3, index.fieldLength("title", 0));
+    }
+
+    @Test
+    void testDifferentFieldsHaveSeparateLengths() {
+        MemoryIndex index = new MemoryIndex();
+        index.addDocument(document(
+                "a",
+                text("title", "red shoes"),
+                text("body", "red")
+        ));
+
+        assertEquals(2, index.fieldLength("title", 0));
+        assertEquals(1, index.fieldLength("body", 0));
+    }
+
+    @Test
+    void testMissingFieldHasZeroLength() {
+        MemoryIndex index = new MemoryIndex();
+        index.addDocument(document("a", text("body", "red shoes")));
+
+        assertEquals(0, index.fieldLength("title", 0));
+    }
+
+    @Test
+    void testLaterDocumentWithoutFieldReadsZero() {
+        MemoryIndex index = new MemoryIndex();
+        index.addDocument(document("a", text("title", "red shoes")));
+        index.addDocument(document("b", text("body", "blue")));
+
+        assertEquals(2, index.fieldLength("title", 0));
+        assertEquals(0, index.fieldLength("title", 1));
+    }
+
+    @Test
+    void testFieldLengthAtLastAddedDocument() {
+        MemoryIndex index = new MemoryIndex();
+        index.addDocument(document("a", text("title", "red shoes")));
+        index.addDocument(document("b"));
+        index.addDocument(document("c"));
+        index.addDocument(document("d"));
+        int last = index.addDocument(document("e", text("title", "a b c d")));
+
+        assertEquals(4, last);
+        assertEquals(2, index.fieldLength("title", 0));
+        assertEquals(0, index.fieldLength("title", 3));
+        assertEquals(4, index.fieldLength("title", last));
+    }
+
+    @Test
+    void testKeywordFieldHasZeroLength() {
+        MemoryIndex index = new MemoryIndex();
+        index.addDocument(document("a", keyword("brand", "Red Shoes")));
+
+        assertTrue(index.containsTerm(new Term("brand", "Red Shoes")));
+        assertEquals(0, index.fieldLength("brand", 0));
+    }
+
+    @Test
+    void testStoredTextFieldLengthCountsTokens() {
+        MemoryIndex index = new MemoryIndex();
+        index.addDocument(document("a", storedText("title", "Red Shoes")));
+
+        assertEquals("Red Shoes", index.document(0).get("title"));
+        assertEquals(2, index.fieldLength("title", 0));
+    }
+
+    @Test
+    void testStoredOnlyFieldHasZeroLength() {
+        MemoryIndex index = new MemoryIndex();
+        index.addDocument(document("a", new Field<>("note", "internal", STORED_ONLY)));
+
+        assertEquals("internal", index.document(0).get("note"));
+        assertEquals(0, index.numTerms());
+        assertEquals(0, index.fieldLength("note", 0));
+    }
+
+    @Test
+    void testNormsKeywordCountsOneToken() {
+        MemoryIndex index = new MemoryIndex();
+        index.addDocument(document("a", new Field<>("brand", "Red Shoes", NORMS_KEYWORD)));
+
+        assertTrue(index.containsTerm(new Term("brand", "Red Shoes")));
+        assertEquals(1, index.fieldLength("brand", 0));
+    }
+
+    @Test
+    void testEmptyNormsKeywordCountsOneToken() {
+        MemoryIndex index = new MemoryIndex();
+        index.addDocument(document("a", new Field<>("brand", "", NORMS_KEYWORD)));
+
+        assertEquals(1, index.fieldLength("brand", 0));
+    }
+
+    @Test
+    void testDuplicateIdLeavesFieldLengthUnchanged() {
+        MemoryIndex index = new MemoryIndex();
+        index.addDocument(document("a", text("title", "red shoes")));
+        Document duplicate = document("a", text("title", "a b c"));
+
+        IllegalArgumentException ex = assertThrows(
+                IllegalArgumentException.class,
+                () -> index.addDocument(duplicate)
+        );
+
+        assertEquals("Duplicate document ID: a", ex.getMessage());
+        assertEquals(2, index.fieldLength("title", 0));
+    }
+
+    @Test
+    void testFailedAddDoesNotStoreFieldLength() {
+        MemoryIndex index = new MemoryIndex();
+        Document document = document(
+                "a",
+                text("title", "red shoes"),
+                new Field<>("price", 5, FieldType.INT)
+        );
+
+        assertThrows(
+                UnsupportedOperationException.class,
+                () -> index.addDocument(document)
+        );
+
+        assertEquals(0, index.addDocument(document("b", text("body", "blue"))));
+        assertEquals(0, index.fieldLength("title", 0));
+        assertEquals(1, index.fieldLength("body", 0));
+    }
+
+    @Test
+    void testFieldLengthOnEmptyIndexThrows() {
+        MemoryIndex index = new MemoryIndex();
+
+        assertThrows(IndexOutOfBoundsException.class, () -> index.fieldLength("title", 0));
+    }
+
+    @Test
+    void testFieldLengthPastEndThrows() {
+        MemoryIndex index = new MemoryIndex();
+        index.addDocument(document("a", text("title", "red")));
+
+        assertThrows(IndexOutOfBoundsException.class, () -> index.fieldLength("title", 1));
+    }
+
+    @Test
+    void testNegativeFieldLengthDocIdThrows() {
+        MemoryIndex index = new MemoryIndex();
+        index.addDocument(document("a", text("title", "red")));
+
+        assertThrows(IndexOutOfBoundsException.class, () -> index.fieldLength("title", -1));
+    }
+
+    @Test
+    void testNullFieldLengthNameThrows() {
+        MemoryIndex index = new MemoryIndex();
+        index.addDocument(document("a", text("title", "red")));
+
+        NullPointerException ex = assertThrows(
+                NullPointerException.class,
+                () -> index.fieldLength(null, 0)
+        );
+
+        assertEquals("Field", ex.getMessage());
     }
 
     @Test

@@ -1,6 +1,7 @@
 package searchdb.index;
 
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -17,6 +18,8 @@ import searchdb.document.Term;
 import searchdb.util.BytesRef;
 
 public final class MemoryIndex {
+
+    private static final int INITIAL_FIELD_LENGTH_CAPACITY = 4;
 
     private final TextAnalyzer textAnalyzer;
     private final KeywordAnalyzer keywordAnalyzer;
@@ -39,6 +42,9 @@ public final class MemoryIndex {
     private final Map<String, Integer> documentIds =
             new HashMap<>();
 
+    private final Map<String, int[]> fieldLengths =
+            new HashMap<>();
+
     public int addDocument(Document document) {
         Objects.requireNonNull(document, "Document");
 
@@ -54,8 +60,9 @@ public final class MemoryIndex {
             );
         }   
 
-        Map<Term, Integer> termFrequencies =
-                collectTerms(document);
+        Map<Term, Integer> termFrequencies = new HashMap<>();
+        Map<String, Integer> lengths = new HashMap<>();
+        collectTerms(document, termFrequencies, lengths);
 
         Document storedDocument = copyStoredFields(document);
 
@@ -72,27 +79,30 @@ public final class MemoryIndex {
             postings.add(docId, entry.getValue());
         }
 
+        storeFieldLengths(docId, lengths);
+
         documents.add(storedDocument);
         documentIds.put(document.id(), docId);
 
         return docId;
     }
 
-    private Map<Term, Integer> collectTerms(Document document) {
-        Map<Term, Integer> termFrequencies = new HashMap<>();
-
+    private void collectTerms(
+            Document document,
+            Map<Term, Integer> termFrequencies,
+            Map<String, Integer> lengths
+    ) {
         for (Field<?> field : document) {
             if (field.type().indexed()) {
-                indexField(field, termFrequencies);
+                indexField(field, termFrequencies, lengths);
             }
         }
-
-        return termFrequencies;
     }
 
     private void indexField(
             Field<?> field,
-            Map<Term, Integer> termFrequencies
+            Map<Term, Integer> termFrequencies,
+            Map<String, Integer> lengths
     ) {
         if (field.type().dataType() != DataType.STRING) {
             throw new UnsupportedOperationException(
@@ -105,14 +115,43 @@ public final class MemoryIndex {
 
         Analyzer analyzer = field.type().tokenized() ? textAnalyzer : keywordAnalyzer;
 
+        int tokenCount = 0;
+
         try(TokenStream stream = analyzer.tokenStream(field.name(), value)) {
             while (stream.incrementToken()) {
                 BytesRef bytes = stream.attributes().term().get() ;
                 Term term = new Term(field.name(), bytes);
                 termFrequencies.merge(term, 1, Math::addExact);
+                tokenCount++;
             }
         }
 
+        if (field.type().norms()) {
+            lengths.merge(field.name(), tokenCount, Math::addExact);
+        }
+    }
+
+    private void storeFieldLengths(int docId, Map<String, Integer> lengths) {
+        for (Map.Entry<String, Integer> entry : lengths.entrySet()) {
+            int length = entry.getValue();
+
+            if (length == 0) {
+                continue;
+            }
+
+            int[] values = fieldLengths.computeIfAbsent(
+                    entry.getKey(),
+                    key -> new int[INITIAL_FIELD_LENGTH_CAPACITY]
+            );
+
+            if (docId >= values.length) {
+                int newCapacity = Math.max(docId + 1, values.length * 2);
+                values = Arrays.copyOf(values, newCapacity);
+                fieldLengths.put(entry.getKey(), values);
+            }
+
+            values[docId] = length;
+        }
     }
 
     private Document copyStoredFields(Document document) {
@@ -149,6 +188,19 @@ public final class MemoryIndex {
         PostingsList postings = invertedIndex.get(term);
 
         return postings == null ? 0 : postings.totalTermFreq();
+    }
+
+    public int fieldLength(String field, int docId) {
+        Objects.requireNonNull(field, "Field");
+        Objects.checkIndex(docId, documents.size());
+
+        int[] values = fieldLengths.get(field);
+
+        if (values == null || docId >= values.length) {
+            return 0;
+        }
+
+        return values[docId];
     }
 
     public Document document(int docId) {
