@@ -9,6 +9,12 @@ public final class BytesRef implements Comparable<BytesRef> {
     public int offset;
     public int length;
 
+    public static final byte[] EMPTY_BYTES = new byte[0];
+
+    public BytesRef() {
+        this(EMPTY_BYTES);
+    }
+
     public BytesRef(byte[] bytes) {
         this(bytes, 0 ,bytes.length);
     }
