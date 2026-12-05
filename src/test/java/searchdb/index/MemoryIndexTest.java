@@ -1,6 +1,7 @@
 package searchdb.index;
 
 import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
@@ -18,6 +19,7 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNotSame;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import org.junit.jupiter.api.Test;
@@ -84,6 +86,37 @@ public class MemoryIndexTest {
         assertEquals(index.docFreq(term), hits.size(), term.toString());
         assertEquals(index.totalTermFreq(term), total, term.toString());
         return hits;
+    }
+
+    private static List<Term> readTerms(MemoryIndex index, String field) {
+        TermsEnum terms = index.terms(field);
+        assertNotNull(terms, field);
+
+        List<Term> result = new ArrayList<>();
+        while (terms.next()) {
+            Term term = terms.term();
+            assertEquals(field, term.field(), term.toString());
+            if (!result.isEmpty()) {
+                assertTrue(
+                        result.get(result.size() - 1).compareTo(term) < 0,
+                        term.toString()
+                );
+            }
+            result.add(term);
+        }
+
+        assertFalse(terms.next(), field);
+        return result;
+    }
+
+    private static List<Term> sortedScanTerms(
+            List<Document> documents,
+            String field,
+            boolean tokenized
+    ) {
+        List<Term> terms = new ArrayList<>(scanTerms(documents, field, tokenized));
+        terms.sort(Comparator.naturalOrder());
+        return terms;
     }
 
     private static int countToken(String value, String term, boolean tokenized) {
@@ -972,5 +1005,292 @@ public class MemoryIndexTest {
         );
 
         assertEquals("Document ID", ex.getMessage());
+    }
+
+    @Test
+    void testEmptyIndexTermsAreExhausted() {
+        MemoryIndex index = new MemoryIndex();
+
+        assertEquals(List.of(), readTerms(index, "title"));
+    }
+
+    @Test
+    void testMissingFieldReturnsNoTerms() {
+        MemoryIndex index = new MemoryIndex();
+        index.addDocument(document("a", keyword("title", "red")));
+
+        assertEquals(List.of(), readTerms(index, "brand"));
+    }
+
+    @Test
+    void testEmptyFieldNameReturnsNoTerms() {
+        MemoryIndex index = new MemoryIndex();
+        index.addDocument(document("a", keyword("title", "red")));
+
+        assertEquals(List.of(), readTerms(index, ""));
+    }
+
+    @Test
+    void testSingleTerm() {
+        MemoryIndex index = new MemoryIndex();
+        index.addDocument(document("a", keyword("title", "red")));
+
+        assertEquals(List.of(new Term("title", "red")), readTerms(index, "title"));
+    }
+
+    @Test
+    void testRepeatedTokenIsListedOnce() {
+        MemoryIndex index = new MemoryIndex();
+        index.addDocument(document("a", text("title", "red red")));
+        index.addDocument(document("b", text("title", "red")));
+
+        assertEquals(List.of(new Term("title", "red")), readTerms(index, "title"));
+    }
+
+    @Test
+    void testTermsAreSortedByUnsignedBytes() {
+        MemoryIndex index = new MemoryIndex();
+        index.addDocument(document("a", keyword("title", "b")));
+        index.addDocument(document("b", keyword("title", "")));
+        index.addDocument(document("c", keyword("title", "aa")));
+        index.addDocument(document("d", keyword("title", "\u00ff")));
+        index.addDocument(document("e", keyword("title", "B")));
+        index.addDocument(document("f", keyword("title", "a")));
+
+        assertEquals(
+                List.of(
+                        new Term("title", ""),
+                        new Term("title", "B"),
+                        new Term("title", "a"),
+                        new Term("title", "aa"),
+                        new Term("title", "b"),
+                        new Term("title", "\u00ff")
+                ),
+                readTerms(index, "title")
+        );
+    }
+
+    @Test
+    void testSameWordInDifferentFieldsStaysInItsField() {
+        MemoryIndex index = new MemoryIndex();
+        index.addDocument(document(
+                "a",
+                keyword("title", "red"),
+                keyword("brand", "red")
+        ));
+
+        assertEquals(List.of(new Term("title", "red")), readTerms(index, "title"));
+        assertEquals(List.of(new Term("brand", "red")), readTerms(index, "brand"));
+    }
+
+    @Test
+    void testTokenizedFieldIsLowercased() {
+        MemoryIndex index = new MemoryIndex();
+        index.addDocument(document("a", text("title", "Red Shoes")));
+
+        assertEquals(
+                List.of(new Term("title", "red"), new Term("title", "shoes")),
+                readTerms(index, "title")
+        );
+    }
+
+    @Test
+    void testStoredOnlyFieldHasNoTerms() {
+        MemoryIndex index = new MemoryIndex();
+        index.addDocument(document("a", new Field<>("note", "internal", STORED_ONLY)));
+
+        assertEquals(List.of(), readTerms(index, "note"));
+    }
+
+    @Test
+    void testWhitespaceOnlyTextHasNoTerms() {
+        MemoryIndex index = new MemoryIndex();
+        index.addDocument(document("a", text("title", "   ")));
+
+        assertEquals(List.of(), readTerms(index, "title"));
+    }
+
+    @Test
+    void testTermIteratorsAreIndependent() {
+        MemoryIndex index = new MemoryIndex();
+        index.addDocument(document("a", text("title", "red shoes")));
+
+        TermsEnum first = index.terms("title");
+        TermsEnum second = index.terms("title");
+
+        assertTrue(first.next());
+        assertEquals(new Term("title", "red"), first.term());
+        assertTrue(second.next());
+        assertEquals(new Term("title", "red"), second.term());
+        assertTrue(second.next());
+        assertEquals(new Term("title", "shoes"), second.term());
+        assertFalse(second.next());
+        assertEquals(new Term("title", "red"), first.term());
+    }
+
+    @Test
+    void testTermsReuseTheStoredTerm() {
+        MemoryIndex index = new MemoryIndex();
+        index.addDocument(document("a", keyword("title", "red")));
+
+        TermsEnum first = index.terms("title");
+        TermsEnum second = index.terms("title");
+
+        assertTrue(first.next());
+        assertTrue(second.next());
+        assertSame(first.term(), second.term());
+    }
+
+    @Test
+    void testLaterAddIsInvisibleToAnExistingTermsIterator() {
+        MemoryIndex index = new MemoryIndex();
+        index.addDocument(document("a", keyword("title", "red")));
+
+        TermsEnum terms = index.terms("title");
+        index.addDocument(document("b", keyword("title", "blue")));
+        index.addDocument(document("c", keyword("brand", "nike")));
+
+        assertTrue(terms.next());
+        assertEquals(new Term("title", "red"), terms.term());
+        assertFalse(terms.next());
+        assertEquals(3, index.numTerms());
+    }
+
+    @Test
+    void testNewTermsCallSeesTermsAddedLater() {
+        MemoryIndex index = new MemoryIndex();
+        index.addDocument(document("a", keyword("title", "red")));
+        index.addDocument(document("b", keyword("title", "blue")));
+
+        assertEquals(
+                List.of(new Term("title", "blue"), new Term("title", "red")),
+                readTerms(index, "title")
+        );
+    }
+
+    @Test
+    void testHandWrittenTermsMatchStraightScan() {
+        List<Document> documents = List.of(
+                document(
+                        "a",
+                        storedText("title", "Red Shoes"),
+                        storedKeyword("brand", "Nike"),
+                        new Field<>("note", "internal", STORED_ONLY)
+                ),
+                document(
+                        "b",
+                        storedText("title", "red red socks"),
+                        storedKeyword("brand", "Nike")
+                ),
+                document(
+                        "c",
+                        text("title", "Blue Shoes"),
+                        keyword("brand", "Adidas")
+                )
+        );
+        MemoryIndex index = new MemoryIndex();
+        for (Document document : documents) {
+            index.addDocument(document);
+        }
+
+        assertEquals(
+                sortedScanTerms(documents, "title", true),
+                readTerms(index, "title")
+        );
+        assertEquals(
+                sortedScanTerms(documents, "brand", false),
+                readTerms(index, "brand")
+        );
+        assertEquals(
+                sortedScanTerms(documents, "note", false),
+                readTerms(index, "note")
+        );
+    }
+
+    @Test
+    void testRandomTermsMatchStraightScan() {
+        try {
+            assertRandomTermsMatchStraightScan(RANDOM_SEED);
+        } catch (AssertionError failure) {
+            System.out.println("seed=" + RANDOM_SEED);
+            throw failure;
+        }
+    }
+
+    private static void assertRandomTermsMatchStraightScan(long seed) {
+        Random random = new Random(seed);
+        String[] words = {"Red", "red", "Shoes", "blue", "a"};
+        List<Document> documents = new ArrayList<>();
+        MemoryIndex index = new MemoryIndex();
+
+        for (int i = 0; i < 25; i++) {
+            int tokenCount = random.nextInt(5);
+            StringBuilder title = new StringBuilder();
+            for (int token = 0; token < tokenCount; token++) {
+                if (token > 0) {
+                    title.append(random.nextBoolean() ? " " : "  ");
+                }
+                title.append(words[random.nextInt(words.length)]);
+            }
+
+            Document document = new Document("doc-" + i);
+            document.add(storedText("title", title.toString()));
+            if (random.nextBoolean()) {
+                document.add(storedKeyword(
+                        "brand",
+                        random.nextBoolean() ? "Nike" : "nike"
+                ));
+            }
+            if (random.nextInt(4) == 0) {
+                document.add(new Field<>("note", "n" + i, STORED_ONLY));
+            }
+
+            assertEquals(i, index.addDocument(document), "seed=" + seed);
+            documents.add(document);
+        }
+
+        assertEquals(
+                sortedScanTerms(documents, "title", true),
+                readTerms(index, "title"),
+                "title seed=" + seed
+        );
+        assertEquals(
+                sortedScanTerms(documents, "brand", false),
+                readTerms(index, "brand"),
+                "brand seed=" + seed
+        );
+        assertEquals(
+                sortedScanTerms(documents, "note", false),
+                readTerms(index, "note"),
+                "note seed=" + seed
+        );
+    }
+
+    @Test
+    void testNullTermsFieldThrows() {
+        MemoryIndex index = new MemoryIndex();
+
+        NullPointerException ex = assertThrows(
+                NullPointerException.class,
+                () -> index.terms(null)
+        );
+
+        assertEquals("Field", ex.getMessage());
+    }
+
+    @Test
+    void testTermBeforeNextThrows() {
+        MemoryIndex index = new MemoryIndex();
+        index.addDocument(document("a", keyword("title", "red")));
+        TermsEnum terms = index.terms("title");
+
+        IllegalStateException ex = assertThrows(
+                IllegalStateException.class,
+                terms::term
+        );
+
+        assertEquals("Iterator is not positioned on a term", ex.getMessage());
+        assertTrue(terms.next());
+        assertEquals(new Term("title", "red"), terms.term());
     }
 }

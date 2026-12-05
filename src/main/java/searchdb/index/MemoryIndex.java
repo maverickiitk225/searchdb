@@ -166,6 +166,27 @@ public final class MemoryIndex {
         return copy;
     }
 
+    public TermsEnum terms(String field) {
+        Objects.requireNonNull(field, "Field");
+
+        Term[] terms = new Term[invertedIndex.size()];
+        int count = 0;
+
+        for (Term term : invertedIndex.keySet()) {
+            if (field.equals(term.field())) {
+                terms[count] = term;
+                count++;
+            }
+        } 
+
+        if (count < terms.length) {
+            terms = Arrays.copyOf(terms, count);
+        }
+
+        Arrays.sort(terms);
+        return new ArrayTermsEnum(terms);
+    }
+
     public PostingsEnum postings(Term term) {
         Objects.requireNonNull(term, "Term");
 
