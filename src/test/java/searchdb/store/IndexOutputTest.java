@@ -12,7 +12,7 @@ public class IndexOutputTest {
 
     @Test
     void testWriteIntUsesBigEndian() throws IOException {
-        IndexOutput out = new IndexOutput();
+        ByteArrayIndexOutput out = new ByteArrayIndexOutput();
         out.writeInt(0x01020304);
         out.close();
 
@@ -28,7 +28,7 @@ public class IndexOutputTest {
 
     @Test
     void testWriteLongUsesBigEndian() throws IOException {
-        IndexOutput out = new IndexOutput();
+        ByteArrayIndexOutput out = new ByteArrayIndexOutput();
         out.writeLong(0x0102030405060708L);
         out.close();
 
@@ -48,7 +48,7 @@ public class IndexOutputTest {
 
     @Test
     void testWriteNegativeIntIsAllOnes() throws IOException {
-        IndexOutput out = new IndexOutput();
+        ByteArrayIndexOutput out = new ByteArrayIndexOutput();
         out.writeInt(-1);
         out.close();
 
@@ -63,7 +63,7 @@ public class IndexOutputTest {
 
     @Test
     void testWriteBytesWritesTheChosenSlice() throws IOException {
-        IndexOutput out = new IndexOutput();
+        ByteArrayIndexOutput out = new ByteArrayIndexOutput();
         out.writeBytes(new byte[] {9, 1, 2, 3, 4}, 1, 3);
         out.close();
 
@@ -77,7 +77,7 @@ public class IndexOutputTest {
 
     @Test
     void testWriteBytesGrowsPastTheInitialArray() throws IOException {
-        IndexOutput out = new IndexOutput();
+        ByteArrayIndexOutput out = new ByteArrayIndexOutput();
         byte[] bytes = new byte[40];
         for (int i = 0; i < bytes.length; i++) {
             bytes[i] = (byte) i;
@@ -96,7 +96,7 @@ public class IndexOutputTest {
 
     @Test
     void testEmptyFileIsFourZeroChecksumBytes() throws IOException {
-        IndexOutput out = new IndexOutput();
+        ByteArrayIndexOutput out = new ByteArrayIndexOutput();
         out.close();
 
         assertArrayEquals(new byte[4], out.toByteArray());
@@ -104,7 +104,7 @@ public class IndexOutputTest {
 
     @Test
     void testZeroLengthWriteAddsNoContentBytes() throws IOException {
-        IndexOutput out = new IndexOutput();
+        ByteArrayIndexOutput out = new ByteArrayIndexOutput();
         out.writeBytes(new byte[0], 0, 0);
         out.close();
 
@@ -113,7 +113,7 @@ public class IndexOutputTest {
 
     @Test
     void testSecondCloseDoesNotAppendAnotherChecksum() throws IOException {
-        IndexOutput out = new IndexOutput();
+        ByteArrayIndexOutput out = new ByteArrayIndexOutput();
         out.writeInt(1);
         out.close();
         out.close();
@@ -123,7 +123,7 @@ public class IndexOutputTest {
 
     @Test
     void testToByteArrayBeforeCloseThrows() throws IOException {
-        IndexOutput out = new IndexOutput();
+        ByteArrayIndexOutput out = new ByteArrayIndexOutput();
         out.writeInt(1);
 
         IOException ex = assertThrows(IOException.class, out::toByteArray);
@@ -132,7 +132,7 @@ public class IndexOutputTest {
 
     @Test
     void testWriteAfterCloseThrows() throws IOException {
-        IndexOutput out = new IndexOutput();
+        ByteArrayIndexOutput out = new ByteArrayIndexOutput();
         out.close();
 
         IOException ex = assertThrows(
@@ -144,7 +144,7 @@ public class IndexOutputTest {
 
     @Test
     void testNullBytesThrows() {
-        IndexOutput out = new IndexOutput();
+        ByteArrayIndexOutput out = new ByteArrayIndexOutput();
 
         NullPointerException ex = assertThrows(
                 NullPointerException.class,
@@ -155,7 +155,7 @@ public class IndexOutputTest {
 
     @Test
     void testByteRangePastTheArrayThrows() {
-        IndexOutput out = new IndexOutput();
+        ByteArrayIndexOutput out = new ByteArrayIndexOutput();
 
         assertThrows(
                 IndexOutOfBoundsException.class,

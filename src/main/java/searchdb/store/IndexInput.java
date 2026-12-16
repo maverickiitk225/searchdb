@@ -6,39 +6,45 @@ import java.io.IOException;
 import java.util.Objects;
 import java.util.zip.CRC32C;
 
-// Reads one file from a byte array.
+// Reader for one finished file.
 // The last 4 bytes are the CRC32C of the bytes before them.
-// The constructor checks that checksum before any read.
-public class IndexInput implements Closeable {
+// finishOpen checks that checksum before any read.
+// A subclass supplies the bytes.
+public abstract class IndexInput implements Closeable {
 
-    private final byte[] file;
-    private final int contentLength;
-    private int pos;
+    private static final int CHECK_BUFFER = 8192;
+
+    private long contentLength;
+    private long pos;
     private final byte[] scratch = new byte[8];
     private boolean closed;
 
-    public IndexInput(byte[] file) throws IOException {
-        Objects.requireNonNull(file, "file");
-        if (file.length < IndexOutput.CRC_LENGTH) {
-            throw new IOException("file is missing a checksum");
-        }
+    protected IndexInput() {
+    }
 
-        this.file = file.clone();
-        this.contentLength = this.file.length - IndexOutput.CRC_LENGTH;
+    protected final void finishOpen(long fileLength) throws IOException {
+        setFileLength(fileLength);
         checkChecksum();
     }
 
-    public long length() throws IOException {
+    protected final void setFileLength(long fileLength) throws IOException {
+        if (fileLength < IndexOutput.CRC_LENGTH) {
+            throw new IOException("file is missing a checksum");
+        }
+        contentLength = fileLength - IndexOutput.CRC_LENGTH;
+    }
+
+    public final long length() throws IOException {
         ensureOpen();
         return contentLength;
     }
 
-    public long position() throws IOException {
+    public final long position() throws IOException {
         ensureOpen();
         return pos;
     }
 
-    public void seek(long position) throws IOException {
+    public final void seek(long position) throws IOException {
         ensureOpen();
         if (position < 0) {
             throw new IllegalArgumentException("position cannot be negative");
@@ -46,22 +52,22 @@ public class IndexInput implements Closeable {
         if (position > contentLength) {
             throw new EOFException("seek past end");
         }
-        pos = (int) position;
+        pos = position;
     }
 
-    public void readBytes(byte[] bytes, int offset, int length) throws IOException {
+    public final void readBytes(byte[] bytes, int offset, int length) throws IOException {
         ensureOpen();
         Objects.requireNonNull(bytes, "bytes");
         Objects.checkFromIndexSize(offset, length, bytes.length);
-        if (length > contentLength - pos) {
+        if ((long) length > contentLength - pos) {
             throw new EOFException("read past end");
         }
 
-        System.arraycopy(file, pos, bytes, offset, length);
+        readAt(pos, bytes, offset, length);
         pos += length;
     }
 
-    public int readInt() throws IOException {
+    public final int readInt() throws IOException {
         readBytes(scratch, 0, 4);
         return ((scratch[0] & 0xFF) << 24)
                 | ((scratch[1] & 0xFF) << 16)
@@ -69,7 +75,7 @@ public class IndexInput implements Closeable {
                 | (scratch[3] & 0xFF);
     }
 
-    public long readLong() throws IOException {
+    public final long readLong() throws IOException {
         readBytes(scratch, 0, 8);
         return ((scratch[0] & 0xFFL) << 56)
                 | ((scratch[1] & 0xFFL) << 48)
@@ -82,19 +88,41 @@ public class IndexInput implements Closeable {
     }
 
     @Override
-    public void close() {
+    public final void close() throws IOException {
+        if (closed) {
+            return;
+        }
         closed = true;
+        closeStore();
+    }
+
+    protected abstract void readAt(long position, byte[] bytes, int offset, int length)
+            throws IOException;
+
+    protected void closeStore() throws IOException {
     }
 
     private void checkChecksum() throws IOException {
         CRC32C crc = new CRC32C();
-        crc.update(file, 0, contentLength);
+        byte[] buf = new byte[CHECK_BUFFER];
+        long offset = 0;
+        while (offset < contentLength) {
+            int n = (int) Math.min(buf.length, contentLength - offset);
+            readAt(offset, buf, 0, n);
+            crc.update(buf, 0, n);
+            offset += n;
+        }
 
-        int expected = ((file[contentLength] & 0xFF) << 24)
-                | ((file[contentLength + 1] & 0xFF) << 16)
-                | ((file[contentLength + 2] & 0xFF) << 8)
-                | (file[contentLength + 3] & 0xFF);
-        int actual = (int) crc.getValue();
+        byte[] footer = new byte[IndexOutput.CRC_LENGTH];
+        readAt(contentLength, footer, 0, footer.length);
+        requireChecksum((int) crc.getValue(), footer, 0);
+    }
+
+    static void requireChecksum(int actual, byte[] file, int footerOffset) throws IOException {
+        int expected = ((file[footerOffset] & 0xFF) << 24)
+                | ((file[footerOffset + 1] & 0xFF) << 16)
+                | ((file[footerOffset + 2] & 0xFF) << 8)
+                | (file[footerOffset + 3] & 0xFF);
         if (actual != expected) {
             throw new IOException("checksum mismatch");
         }

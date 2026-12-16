@@ -20,10 +20,10 @@ public class IndexInputTest {
 
     @Test
     void testReadLongRoundTrip() throws IOException {
-        IndexOutput out = new IndexOutput();
+        ByteArrayIndexOutput out = new ByteArrayIndexOutput();
         out.writeLong(0x0102030405060708L);
         out.close();
-        IndexInput in = new IndexInput(out.toByteArray());
+        IndexInput in = new ByteArrayIndexInput(out.toByteArray());
 
         assertEquals(0x0102030405060708L, in.readLong());
     }
@@ -37,10 +37,10 @@ public class IndexInputTest {
 
     @Test
     void testReadBytesRoundTrip() throws IOException {
-        IndexOutput out = new IndexOutput();
+        ByteArrayIndexOutput out = new ByteArrayIndexOutput();
         out.writeBytes(new byte[] {(byte) 0xFF, 2, 3}, 0, 3);
         out.close();
-        IndexInput in = new IndexInput(out.toByteArray());
+        IndexInput in = new ByteArrayIndexInput(out.toByteArray());
 
         byte[] got = new byte[3];
         in.readBytes(got, 0, 3);
@@ -52,9 +52,9 @@ public class IndexInputTest {
 
     @Test
     void testEmptyFileHasLengthZero() throws IOException {
-        IndexOutput out = new IndexOutput();
+        ByteArrayIndexOutput out = new ByteArrayIndexOutput();
         out.close();
-        IndexInput in = new IndexInput(out.toByteArray());
+        IndexInput in = new ByteArrayIndexInput(out.toByteArray());
 
         assertEquals(0, in.length());
         assertEquals(0, in.position());
@@ -74,10 +74,10 @@ public class IndexInputTest {
 
     @Test
     void testSeekReadsTheLastByte() throws IOException {
-        IndexOutput out = new IndexOutput();
+        ByteArrayIndexOutput out = new ByteArrayIndexOutput();
         out.writeBytes(new byte[] {1, 2, 3}, 0, 3);
         out.close();
-        IndexInput in = new IndexInput(out.toByteArray());
+        IndexInput in = new ByteArrayIndexInput(out.toByteArray());
 
         in.seek(2);
         byte[] got = new byte[1];
@@ -108,10 +108,10 @@ public class IndexInputTest {
 
     @Test
     void testReadPastEndThrowsAndKeepsPosition() throws IOException {
-        IndexOutput out = new IndexOutput();
+        ByteArrayIndexOutput out = new ByteArrayIndexOutput();
         out.writeBytes(new byte[] {1, 2, 3, 4, 5}, 0, 5);
         out.close();
-        IndexInput in = new IndexInput(out.toByteArray());
+        IndexInput in = new ByteArrayIndexInput(out.toByteArray());
         in.seek(2);
 
         EOFException ex = assertThrows(EOFException.class, () -> in.readInt());
@@ -143,20 +143,20 @@ public class IndexInputTest {
 
     @Test
     void testFileShorterThanChecksumThrows() {
-        IOException ex = assertThrows(IOException.class, () -> new IndexInput(new byte[3]));
+        IOException ex = assertThrows(IOException.class, () -> new ByteArrayIndexInput(new byte[3]));
 
         assertEquals("file is missing a checksum", ex.getMessage());
     }
 
     @Test
     void testChecksumMismatchThrows() throws IOException {
-        IndexOutput out = new IndexOutput();
+        ByteArrayIndexOutput out = new ByteArrayIndexOutput();
         out.writeInt(1);
         out.close();
         byte[] file = out.toByteArray();
         file[0] = (byte) (file[0] + 1);
 
-        IOException ex = assertThrows(IOException.class, () -> new IndexInput(file));
+        IOException ex = assertThrows(IOException.class, () -> new ByteArrayIndexInput(file));
 
         assertEquals("checksum mismatch", ex.getMessage());
     }
@@ -165,7 +165,7 @@ public class IndexInputTest {
     void testNullFileThrows() {
         NullPointerException ex = assertThrows(
                 NullPointerException.class,
-                () -> new IndexInput(null)
+                () -> new ByteArrayIndexInput(null)
         );
         assertEquals("file", ex.getMessage());
     }
@@ -203,11 +203,11 @@ public class IndexInputTest {
 
     @Test
     void testConstructorCopiesTheArray() throws IOException {
-        IndexOutput out = new IndexOutput();
+        ByteArrayIndexOutput out = new ByteArrayIndexOutput();
         out.writeBytes(new byte[] {1, 2, 3, 4}, 0, 4);
         out.close();
         byte[] file = out.toByteArray();
-        IndexInput in = new IndexInput(file);
+        IndexInput in = new ByteArrayIndexInput(file);
 
         file[0] = 9;
         in.seek(0);
@@ -218,9 +218,9 @@ public class IndexInputTest {
     }
 
     private static IndexInput inputWithInt(int value) throws IOException {
-        IndexOutput out = new IndexOutput();
+        ByteArrayIndexOutput out = new ByteArrayIndexOutput();
         out.writeInt(value);
         out.close();
-        return new IndexInput(out.toByteArray());
+        return new ByteArrayIndexInput(out.toByteArray());
     }
 }
