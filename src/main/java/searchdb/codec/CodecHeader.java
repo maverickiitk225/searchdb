@@ -8,29 +8,34 @@ import java.util.Objects;
 import searchdb.store.IndexInput;
 import searchdb.store.IndexOutput;
 
-// Shared header for every version-1 file.
+// Shared header for every segment file.
 // Layout: magic, UTF-8 format name, version, segment id.
-// IndexOutput.close appends the CRC32C. This class does not.
+// Each format carries its own version. IndexOutput.close appends the CRC32C.
+// This class does not.
 public final class CodecHeader {
 
     public static final int MAGIC = 0x53444231;
 
-    public static final int VERSION = 1;
-
     private CodecHeader() {
     }
 
-    public static void write(IndexOutput out, String format, long segmentId) throws IOException {
+    public static void write(
+            IndexOutput out,
+            String format,
+            int version,
+            long segmentId
+    ) throws IOException {
         Objects.requireNonNull(out, "out");
         byte[] name = formatBytes(format);
         out.writeInt(MAGIC);
         out.writeInt(name.length);
         out.writeBytes(name, 0, name.length);
-        out.writeInt(VERSION);
+        out.writeInt(version);
         out.writeLong(segmentId);
     }
 
-    public static long read(IndexInput in, String format) throws IOException {
+    public static long read(IndexInput in, String format, int expectedVersion)
+            throws IOException {
         Objects.requireNonNull(in, "in");
         byte[] expected = formatBytes(format);
 
@@ -53,7 +58,7 @@ public final class CodecHeader {
         }
 
         int version = in.readInt();
-        if (version != VERSION) {
+        if (version != expectedVersion) {
             throw new IOException("unsupported version: " + version);
         }
 

@@ -100,22 +100,13 @@ A segment is two files in a folder: `terms` and `postings`.
 - the document frequency: how many documents contain the term
 - the total term frequency: how many times the term appears across all documents
 
-Every file starts with a header: a magic number, the format name, a version, and a segment id. Every file ends with a CRC32C checksum. The current format version is 1.
+Every file starts with a header: a magic number, the format name, a version, and a segment id. Every file ends with a CRC32C checksum. The postings format version is 1. The terms format version is 2.
 
-When a segment is opened, `SegmentReader` loads the entire term dictionary into JVM heap:
+The terms file splits the sorted dictionary into blocks of 4 terms. Memory holds a sparse index: the first term of each block, and that block's file offset. A lookup binary-searches that index, reads one block, and scans the terms in the block. Postings stay in the postings file.
 
-```java
-private final Term[] terms;
-private final long[] offsets;
-private final int[] docFreqs;
-private final long[] totalTermFreqs;
-```
+Each term record still stores the full field name and the full term bytes. Prefix compression is the next step.
 
-A lookup then binary-searches that array. Postings stay in the file and are read when needed.
-
-This lookup is fast. Heap use grows with the number of unique terms. Opening a segment reads the whole dictionary. Each term becomes a Java object. The serialized bytes may already sit in the operating system's page cache, while the decoded Java objects occupy heap as well.
-
-The next change keeps a small navigation table in memory. The full dictionary stays in the terms file. A lookup reads one dictionary block when it needs it.
+Opening a segment still walks every block once, so a corrupt file fails at open. After that walk, the reader keeps the sparse index. It does not keep the complete term dictionary.
 
 ## Block term dictionary
 
@@ -176,21 +167,9 @@ A block can be restricted to one field. The sparse index then compares the compl
 
 ### Terms file, version 2
 
-The current version-1 layout is a flat list:
+The version-1 layout was a flat list of full term records.
 
-```text
-[Codec header]
-[Term count]
-
-Repeated for every term:
-    [Field length][Field bytes]
-    [Term length][Term bytes]
-    [Postings offset: long]
-    [Document frequency: int]
-    [Total term frequency: long]
-```
-
-An illustrative version-2 layout is:
+The current version-2 layout is:
 
 ```text
 [Codec header: version 2]
@@ -203,11 +182,10 @@ An illustrative version-2 layout is:
     ...
 
 [Block 0]
-    [Field]
     [Number of terms]
-    [Prefix length][Prefix bytes]
     Repeated for each term:
-        [Suffix length][Suffix bytes]
+        [Field length][Field bytes]
+        [Term length][Term bytes]
         [Postings offset]
         [Document frequency]
         [Total term frequency]
@@ -216,9 +194,7 @@ An illustrative version-2 layout is:
     ...
 ```
 
-This example puts the index before the blocks and uses one field per block. Another layout writes the blocks first, then writes the index and its location in a footer. That layout is easier for a streaming writer, because block offsets are known when each block is finished.
-
-Each term keeps its own postings metadata. Prefix compression changes how term bytes are stored.
+The index sits before the blocks. The writer builds the block bytes first, then writes the index with the file offset of each block. A block can hold more than one field. Each term still stores its full bytes. Prefix compression will change how those bytes are stored.
 
 There are two kinds of offset:
 
@@ -309,19 +285,9 @@ The same block dictionary works with ordinary buffered file reads. Memory mappin
 
 ### Format version and tests
 
-The version-1 reader expects this record order:
+The terms format version is 2. The postings format stays at version 1 until its bytes change. A version-1 reader rejects the new terms format. Prefix compression will change the term records again.
 
-```java
-String field = readUtf8(in);
-BytesRef bytes = readBytes(in);
-long offset = in.readLong();
-int docFreq = in.readInt();
-long totalTermFreq = in.readLong();
-```
-
-A block index and prefix-compressed records change that sequence. The terms format version must increase, for example to 2. The postings format stays at version 1 until its bytes change. An old reader should reject the new terms format.
-
-`testTermsFileRecordsPointAtThosePairs` pins the version-1 layout. The replacement test should decode the block index and the block records, rebuild the terms, and check that each postings offset points at the correct document-id and frequency pairs.
+`testTermsFileRecordsPointAtThosePairs` decodes the block index and the block records, and checks that each postings offset points at the correct document-id and frequency pairs.
 
 Round-trip tests should still match `MemoryIndex` for term order, document frequencies, total term frequencies, and postings contents. Physical postings offsets are checked against the postings file.
 
@@ -358,16 +324,7 @@ In a term dictionary, an FST can map a term to a dictionary block. A sparse bloc
 
 ### SegmentReader after the change
 
-The complete term arrays:
-
-```java
-private final Term[] terms;
-private final long[] offsets;
-private final int[] docFreqs;
-private final long[] totalTermFreqs;
-```
-
-become a sparse block index:
+The reader keeps the sparse block index:
 
 ```java
 private final IndexInput termsInput;
@@ -378,7 +335,7 @@ private final long[] blockOffsets;
 private final int numTerms;
 ```
 
-Today `termsInput` can close after the dictionary is loaded. With blocks, `termsInput` stays open, because lookups and enumeration read dictionary blocks later.
+`termsInput` stays open, because lookups and enumeration read dictionary blocks later.
 
 ## Next after blocks: compress the postings file
 
@@ -471,7 +428,7 @@ That lets the engine serve an index larger than the JVM heap, without turning ev
 
 ## What is not built yet
 
-- A block term dictionary with a sparse index and prefix compression
+- Prefix compression of the block term dictionary
 - Compressed postings, including delta encoding, bit packing, and skip lists
 - Ranked search through `IndexSearcher` over a disk segment
 - Stored fields written to disk

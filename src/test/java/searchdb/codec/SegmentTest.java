@@ -63,7 +63,7 @@ public class SegmentTest {
 
         try (FSDirectory directory = new FSDirectory(folder);
                 IndexInput in = directory.openInput("postings")) {
-            assertEquals(7L, CodecHeader.read(in, "postings"));
+            assertEquals(7L, CodecHeader.read(in, "postings", 1));
             assertEquals(28L, in.position());
             int[][] pairs = {
                     {0, 1},
@@ -87,16 +87,40 @@ public class SegmentTest {
         write(sampleIndex(), 7L);
 
         try (FSDirectory directory = new FSDirectory(folder);
-                IndexInput in = directory.openInput("terms")) {
-            assertEquals(7L, CodecHeader.read(in, "terms"));
+                IndexInput in = directory.openInput("terms");
+                IndexInput postings = directory.openInput("postings")) {
+            assertEquals(7L, CodecHeader.read(in, "terms", 2));
             assertEquals(25L, in.position());
             assertEquals(5, in.readInt());
+            assertEquals(2, in.readInt());
+
+            assertIndexEntry(in, "brand", "nike");
+            long block0 = in.readLong();
+            assertIndexEntry(in, "title", "shoes");
+            long block1 = in.readLong();
+            assertEquals(block0, in.position());
+
+            in.seek(block0);
+            assertEquals(4, in.readInt());
             assertTermRecord(in, "brand", "nike", 0L, 1, 1L);
             assertTermRecord(in, "title", "blue", 8L, 1, 1L);
             assertTermRecord(in, "title", "hat", 16L, 1, 1L);
             assertTermRecord(in, "title", "red", 24L, 2, 2L);
+            assertEquals(block1, in.position());
+
+            assertEquals(1, in.readInt());
             assertTermRecord(in, "title", "shoes", 40L, 2, 2L);
             assertEquals(in.length(), in.position());
+
+            CodecHeader.read(postings, "postings", 1);
+            long dataStart = postings.position();
+            assertPostingsPair(postings, dataStart, 0L, 0, 1);
+            assertPostingsPair(postings, dataStart, 8L, 1, 1);
+            assertPostingsPair(postings, dataStart, 16L, 2, 1);
+            assertPostingsPair(postings, dataStart, 24L, 0, 1);
+            assertPostingsPair(postings, dataStart, 32L, 2, 1);
+            assertPostingsPair(postings, dataStart, 40L, 0, 1);
+            assertPostingsPair(postings, dataStart, 48L, 1, 1);
         }
     }
 
@@ -170,6 +194,66 @@ public class SegmentTest {
 
         try (SegmentReader reader = open()) {
             assertPostings(reader, new Term("title", "café"), new int[] {0}, new int[] {1});
+        }
+    }
+
+    @Test
+    void testLastTermInABlockIsFound() throws IOException {
+        write(sampleIndex(), 1L);
+
+        try (SegmentReader reader = open()) {
+            assertPostings(reader, new Term("title", "red"), new int[] {0, 2}, new int[] {1, 1});
+        }
+    }
+
+    @Test
+    void testFirstTermInTheNextBlockIsFound() throws IOException {
+        write(sampleIndex(), 1L);
+
+        try (SegmentReader reader = open()) {
+            assertPostings(reader, new Term("title", "shoes"), new int[] {0, 1}, new int[] {1, 1});
+        }
+    }
+
+    @Test
+    void testMissingTermBeforeTheFirstBlockReturnsNoMatch() throws IOException {
+        write(sampleIndex(), 1L);
+
+        try (SegmentReader reader = open()) {
+            Term missing = new Term("brand", "adidas");
+            assertNull(reader.postings(missing));
+            assertEquals(0, reader.docFreq(missing));
+        }
+    }
+
+    @Test
+    void testMissingTermBetweenBlocksReturnsNoMatch() throws IOException {
+        write(sampleIndex(), 1L);
+
+        try (SegmentReader reader = open()) {
+            Term missing = new Term("title", "sand");
+            assertNull(reader.postings(missing));
+            assertEquals(0, reader.docFreq(missing));
+        }
+    }
+
+    @Test
+    void testMissingTermAfterTheLastBlockReturnsNoMatch() throws IOException {
+        write(sampleIndex(), 1L);
+
+        try (SegmentReader reader = open()) {
+            Term missing = new Term("title", "zebra");
+            assertNull(reader.postings(missing));
+            assertEquals(0, reader.docFreq(missing));
+        }
+    }
+
+    @Test
+    void testFieldThatStartsInsideABlockIsEnumerated() throws IOException {
+        write(sampleIndex(), 1L);
+
+        try (SegmentReader reader = open()) {
+            assertTerms(reader, "title", "blue", "hat", "red", "shoes");
         }
     }
 
@@ -421,7 +505,8 @@ public class SegmentTest {
     void testMissingPostingsFileThrows() throws IOException {
         try (FSDirectory directory = new FSDirectory(folder)) {
             writeFile(directory, "terms", out -> {
-                CodecHeader.write(out, "terms", 1L);
+                CodecHeader.write(out, "terms", 2, 1L);
+                out.writeInt(0);
                 out.writeInt(0);
             });
             assertThrows(NoSuchFileException.class, () -> new SegmentReader(directory));
@@ -432,10 +517,11 @@ public class SegmentTest {
     void testSegmentIdMismatchThrows() throws IOException {
         try (FSDirectory directory = new FSDirectory(folder)) {
             writeFile(directory, "terms", out -> {
-                CodecHeader.write(out, "terms", 1L);
+                CodecHeader.write(out, "terms", 2, 1L);
+                out.writeInt(0);
                 out.writeInt(0);
             });
-            writeFile(directory, "postings", out -> CodecHeader.write(out, "postings", 2L));
+            writeFile(directory, "postings", out -> CodecHeader.write(out, "postings", 1, 2L));
             IOException ex = assertThrows(
                     IOException.class,
                     () -> new SegmentReader(directory)
@@ -471,10 +557,10 @@ public class SegmentTest {
     void testNegativeTermCountThrows() throws IOException {
         try (FSDirectory directory = new FSDirectory(folder)) {
             writeFile(directory, "terms", out -> {
-                CodecHeader.write(out, "terms", 1L);
+                CodecHeader.write(out, "terms", 2, 1L);
                 out.writeInt(-1);
             });
-            writeFile(directory, "postings", out -> CodecHeader.write(out, "postings", 1L));
+            writeFile(directory, "postings", out -> CodecHeader.write(out, "postings", 1, 1L));
             IOException ex = assertThrows(
                     IOException.class,
                     () -> new SegmentReader(directory)
@@ -487,11 +573,11 @@ public class SegmentTest {
     void testTermCountThatDoesNotFitThrows() throws IOException {
         try (FSDirectory directory = new FSDirectory(folder)) {
             writeFile(directory, "terms", out -> {
-                CodecHeader.write(out, "terms", 1L);
+                CodecHeader.write(out, "terms", 2, 1L);
                 out.writeInt(1);
                 out.writeInt(1);
             });
-            writeFile(directory, "postings", out -> CodecHeader.write(out, "postings", 1L));
+            writeFile(directory, "postings", out -> CodecHeader.write(out, "postings", 1, 1L));
             IOException ex = assertThrows(
                     IOException.class,
                     () -> new SegmentReader(directory)
@@ -505,11 +591,11 @@ public class SegmentTest {
         try (FSDirectory directory = new FSDirectory(folder)) {
             writePair(
                     directory,
-                    out -> {
-                        out.writeInt(2);
-                        writeTerm(out, "title", "b", 0L, 1, 1L);
-                        writeTerm(out, "title", "a", 8L, 1, 1L);
-                    },
+                    out -> writeTermsV2(
+                            out,
+                            new TestTerm("title", "b", 0L, 1, 1L),
+                            new TestTerm("title", "a", 8L, 1, 1L)
+                    ),
                     out -> {
                         out.writeInt(0);
                         out.writeInt(1);
@@ -530,10 +616,10 @@ public class SegmentTest {
         try (FSDirectory directory = new FSDirectory(folder)) {
             writePair(
                     directory,
-                    out -> {
-                        out.writeInt(1);
-                        writeTerm(out, "title", "red", 0L, -1, 1L);
-                    },
+                    out -> writeTermsV2(
+                            out,
+                            new TestTerm("title", "red", 0L, -1, 1L)
+                    ),
                     out -> {
                     }
             );
@@ -550,10 +636,10 @@ public class SegmentTest {
         try (FSDirectory directory = new FSDirectory(folder)) {
             writePair(
                     directory,
-                    out -> {
-                        out.writeInt(1);
-                        writeTerm(out, "title", "red", 0L, 2, 1L);
-                    },
+                    out -> writeTermsV2(
+                            out,
+                            new TestTerm("title", "red", 0L, 2, 1L)
+                    ),
                     out -> {
                         out.writeInt(0);
                         out.writeInt(1);
@@ -574,7 +660,10 @@ public class SegmentTest {
         try (FSDirectory directory = new FSDirectory(folder)) {
             writePair(
                     directory,
-                    out -> out.writeInt(0),
+                    out -> {
+                        out.writeInt(0);
+                        out.writeInt(0);
+                    },
                     out -> {
                         out.writeInt(0);
                         out.writeInt(1);
@@ -594,6 +683,7 @@ public class SegmentTest {
             writePair(
                     directory,
                     out -> {
+                        out.writeInt(0);
                         out.writeInt(0);
                         out.writeInt(1);
                     },
@@ -723,6 +813,24 @@ public class SegmentTest {
         assertFalse(terms.next(), field);
     }
 
+    private static void assertIndexEntry(IndexInput in, String field, String text)
+            throws IOException {
+        assertArrayEquals(utf8(field), readPrefixed(in));
+        assertArrayEquals(utf8(text), readPrefixed(in));
+    }
+
+    private static void assertPostingsPair(
+            IndexInput postings,
+            long dataStart,
+            long offset,
+            int docId,
+            int freq
+    ) throws IOException {
+        postings.seek(dataStart + offset);
+        assertEquals(docId, postings.readInt());
+        assertEquals(freq, postings.readInt());
+    }
+
     private static void assertTermRecord(
             IndexInput in,
             String field,
@@ -764,13 +872,65 @@ public class SegmentTest {
     private void writePair(Directory directory, Write termsBody, Write postingsBody)
             throws IOException {
         writeFile(directory, "terms", out -> {
-            CodecHeader.write(out, "terms", 1L);
+            CodecHeader.write(out, "terms", 2, 1L);
             termsBody.accept(out);
         });
         writeFile(directory, "postings", out -> {
-            CodecHeader.write(out, "postings", 1L);
+            CodecHeader.write(out, "postings", 1, 1L);
             postingsBody.accept(out);
         });
+    }
+
+    private static void writeTermsV2(IndexOutput out, TestTerm... terms) throws IOException {
+        int blockCount = SegmentWriter.blockCount(terms.length);
+        out.writeInt(terms.length);
+        out.writeInt(blockCount);
+
+        long offset = 25L + 8L;
+        for (int block = 0; block < blockCount; block++) {
+            TestTerm first = terms[block * SegmentWriter.TERMS_PER_BLOCK];
+            offset += indexEntryBytes(first.field, first.text);
+        }
+        for (int block = 0; block < blockCount; block++) {
+            TestTerm first = terms[block * SegmentWriter.TERMS_PER_BLOCK];
+            writeIndexEntry(out, first.field, first.text, offset);
+            int from = block * SegmentWriter.TERMS_PER_BLOCK;
+            int to = Math.min(from + SegmentWriter.TERMS_PER_BLOCK, terms.length);
+            offset += 4L;
+            for (int i = from; i < to; i++) {
+                offset += termRecordBytes(terms[i]);
+            }
+        }
+        for (int block = 0; block < blockCount; block++) {
+            int from = block * SegmentWriter.TERMS_PER_BLOCK;
+            int to = Math.min(from + SegmentWriter.TERMS_PER_BLOCK, terms.length);
+            out.writeInt(to - from);
+            for (int i = from; i < to; i++) {
+                TestTerm term = terms[i];
+                writeTerm(out, term.field, term.text, term.offset, term.docFreq, term.totalTermFreq);
+            }
+        }
+    }
+
+    private static void writeIndexEntry(
+            IndexOutput out,
+            String field,
+            String text,
+            long offset
+    ) throws IOException {
+        writeUtf8(out, field);
+        writeUtf8(out, text);
+        out.writeLong(offset);
+    }
+
+    private static int indexEntryBytes(String field, String text) {
+        return 4 + utf8(field).length + 4 + utf8(text).length + 8;
+    }
+
+    private static int termRecordBytes(TestTerm term) {
+        return 4 + utf8(term.field).length
+                + 4 + utf8(term.text).length
+                + 8 + 4 + 8;
     }
 
     private static void writeTerm(
@@ -832,5 +992,14 @@ public class SegmentTest {
 
     private interface Write {
         void accept(IndexOutput out) throws IOException;
+    }
+
+    private record TestTerm(
+            String field,
+            String text,
+            long offset,
+            int docFreq,
+            long totalTermFreq
+    ) {
     }
 }

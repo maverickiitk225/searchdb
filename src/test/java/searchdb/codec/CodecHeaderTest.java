@@ -25,7 +25,7 @@ public class CodecHeaderTest {
 
         try (FSDirectory directory = new FSDirectory(folder);
                 IndexInput in = directory.openInput("header")) {
-            assertEquals(7L, CodecHeader.read(in, "terms"));
+            assertEquals(7L, CodecHeader.read(in, "terms", 1));
             assertEquals(25L, in.position());
             assertEquals(in.length(), in.position());
         }
@@ -41,7 +41,6 @@ public class CodecHeaderTest {
         assertEquals(0x42, file[2]);
         assertEquals(0x31, file[3]);
         assertEquals(0x53444231, CodecHeader.MAGIC);
-        assertEquals(1, CodecHeader.VERSION);
     }
 
     @Test
@@ -65,7 +64,7 @@ public class CodecHeaderTest {
 
         try (FSDirectory directory = new FSDirectory(folder);
                 IndexInput in = directory.openInput("header")) {
-            assertEquals(3L, CodecHeader.read(in, "postings"));
+            assertEquals(3L, CodecHeader.read(in, "postings", 1));
             assertEquals(28L, in.position());
         }
     }
@@ -77,7 +76,7 @@ public class CodecHeaderTest {
             try {
                 IllegalArgumentException ex = assertThrows(
                         IllegalArgumentException.class,
-                        () -> CodecHeader.write(out, "", 1L)
+                        () -> CodecHeader.write(out, "", 1, 1L)
                 );
                 assertEquals("format cannot be empty", ex.getMessage());
             } finally {
@@ -92,14 +91,14 @@ public class CodecHeaderTest {
             try (IndexOutput out = directory.createOutput("header")) {
                 NullPointerException ex = assertThrows(
                         NullPointerException.class,
-                        () -> CodecHeader.write(out, null, 1L)
+                        () -> CodecHeader.write(out, null, 1, 1L)
                 );
                 assertEquals("format", ex.getMessage());
             }
             try (IndexInput in = directory.openInput("header")) {
                 NullPointerException ex = assertThrows(
                         NullPointerException.class,
-                        () -> CodecHeader.read(in, null)
+                        () -> CodecHeader.read(in, null, 1)
                 );
                 assertEquals("format", ex.getMessage());
             }
@@ -110,7 +109,7 @@ public class CodecHeaderTest {
     void testNullOutputThrows() {
         NullPointerException ex = assertThrows(
                 NullPointerException.class,
-                () -> CodecHeader.write(null, "terms", 1L)
+                () -> CodecHeader.write(null, "terms", 1, 1L)
         );
         assertEquals("out", ex.getMessage());
     }
@@ -119,7 +118,7 @@ public class CodecHeaderTest {
     void testNullInputThrows() {
         NullPointerException ex = assertThrows(
                 NullPointerException.class,
-                () -> CodecHeader.read(null, "terms")
+                () -> CodecHeader.read(null, "terms", 1)
         );
         assertEquals("in", ex.getMessage());
     }
@@ -132,7 +131,7 @@ public class CodecHeaderTest {
                 IndexInput in = directory.openInput("header")) {
             IllegalArgumentException ex = assertThrows(
                     IllegalArgumentException.class,
-                    () -> CodecHeader.read(in, "")
+                    () -> CodecHeader.read(in, "", 1)
             );
             assertEquals("format cannot be empty", ex.getMessage());
         }
@@ -147,7 +146,7 @@ public class CodecHeaderTest {
             try (IndexInput in = directory.openInput("header")) {
                 IOException ex = assertThrows(
                         IOException.class,
-                        () -> CodecHeader.read(in, "terms")
+                        () -> CodecHeader.read(in, "terms", 1)
                 );
                 assertEquals("bad magic", ex.getMessage());
             }
@@ -162,7 +161,7 @@ public class CodecHeaderTest {
                 IndexInput in = directory.openInput("header")) {
             IOException ex = assertThrows(
                     IOException.class,
-                    () -> CodecHeader.read(in, "terms")
+                    () -> CodecHeader.read(in, "terms", 1)
             );
             assertEquals("format mismatch", ex.getMessage());
         }
@@ -182,7 +181,7 @@ public class CodecHeaderTest {
             try (IndexInput in = directory.openInput("header")) {
                 IOException ex = assertThrows(
                         IOException.class,
-                        () -> CodecHeader.read(in, "terms")
+                        () -> CodecHeader.read(in, "terms", 1)
                 );
                 assertEquals("unsupported version: 2", ex.getMessage());
             }
@@ -210,14 +209,14 @@ public class CodecHeaderTest {
         writeHeader("terms", segmentId);
         try (FSDirectory directory = new FSDirectory(folder);
                 IndexInput in = directory.openInput("header")) {
-            assertEquals(segmentId, CodecHeader.read(in, "terms"));
+            assertEquals(segmentId, CodecHeader.read(in, "terms", 1));
         }
     }
 
     private void writeHeader(String format, long segmentId) throws IOException {
         try (FSDirectory directory = new FSDirectory(folder);
                 IndexOutput out = directory.createOutput("header")) {
-            CodecHeader.write(out, format, segmentId);
+            CodecHeader.write(out, format, 1, segmentId);
         }
     }
 }

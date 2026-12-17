@@ -1,5 +1,6 @@
 package searchdb.codec;
 
+import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.util.Objects;
@@ -15,6 +16,11 @@ import searchdb.util.BytesRef;
 // Writes one segment from a MemoryIndex.
 // terms is the lookup table. postings is the (docId, freq) pairs.
 // Each file goes to a temporary name, is synced, then renamed.
+//
+// Terms file, version 2:
+//   header, term count, block count, block index, then blocks.
+// Each block holds up to TERMS_PER_BLOCK full term records.
+// Prefix compression is the next step.
 public final class SegmentWriter {
 
     public static final String TERMS_FILE = "terms";
@@ -24,6 +30,12 @@ public final class SegmentWriter {
     static final String TERMS_FORMAT = "terms";
 
     static final String POSTINGS_FORMAT = "postings";
+
+    static final int TERMS_VERSION = 2;
+
+    static final int POSTINGS_VERSION = 1;
+
+    static final int TERMS_PER_BLOCK = 4;
 
     private static final String TERMS_TEMP = "terms.tmp";
 
@@ -45,7 +57,7 @@ public final class SegmentWriter {
         deleteIfPresent(TERMS_TEMP);
 
         try (IndexOutput out = directory.createOutput(POSTINGS_TEMP)) {
-            CodecHeader.write(out, POSTINGS_FORMAT, segmentId);
+            CodecHeader.write(out, POSTINGS_FORMAT, POSTINGS_VERSION, segmentId);
             for (PendingTerm term : pending) {
                 writePostings(out, index, term.term());
             }
@@ -53,11 +65,8 @@ public final class SegmentWriter {
         directory.sync(POSTINGS_TEMP);
 
         try (IndexOutput out = directory.createOutput(TERMS_TEMP)) {
-            CodecHeader.write(out, TERMS_FORMAT, segmentId);
-            out.writeInt(pending.length);
-            for (PendingTerm term : pending) {
-                writeTerm(out, term);
-            }
+            CodecHeader.write(out, TERMS_FORMAT, TERMS_VERSION, segmentId);
+            writeTerms(out, pending);
         }
         directory.sync(TERMS_TEMP);
 
@@ -130,16 +139,84 @@ public final class SegmentWriter {
         }
     }
 
-    private static void writeTerm(IndexOutput out, PendingTerm pending) throws IOException {
-        writeUtf8(out, pending.term().field());
-        BytesRef bytes = pending.term().bytes();
+    // IndexOutput cannot seek backward, so block bytes are built first.
+    // The index is then written with the file offset of each block.
+    private static void writeTerms(IndexOutput out, PendingTerm[] pending)
+            throws IOException {
+        int termCount = pending.length;
+        int blockCount = blockCount(termCount);
+        byte[][] blocks = new byte[blockCount][];
+        for (int block = 0; block < blockCount; block++) {
+            int from = block * TERMS_PER_BLOCK;
+            int to = Math.min(from + TERMS_PER_BLOCK, termCount);
+            blocks[block] = encodeBlock(pending, from, to);
+        }
+
+        out.writeInt(termCount);
+        out.writeInt(blockCount);
+
+        long offset = termsBlocksStart(pending, blockCount);
+        for (int block = 0; block < blockCount; block++) {
+            writeIndexEntry(out, pending[block * TERMS_PER_BLOCK].term(), offset);
+            offset = Math.addExact(offset, blocks[block].length);
+        }
+        for (byte[] block : blocks) {
+            out.writeBytes(block, 0, block.length);
+        }
+    }
+
+    static int blockCount(int termCount) {
+        if (termCount == 0) {
+            return 0;
+        }
+        return (termCount + TERMS_PER_BLOCK - 1) / TERMS_PER_BLOCK;
+    }
+
+    // Header for "terms" is 25 bytes. Then two ints. Then the index.
+    private static long termsBlocksStart(PendingTerm[] pending, int blockCount) {
+        long offset = 25L + 8L;
+        for (int block = 0; block < blockCount; block++) {
+            Term term = pending[block * TERMS_PER_BLOCK].term();
+            offset = Math.addExact(offset, indexEntryBytes(term));
+        }
+        return offset;
+    }
+
+    private static int indexEntryBytes(Term term) {
+        int fieldBytes = term.field().getBytes(StandardCharsets.UTF_8).length;
+        return 4 + fieldBytes + 4 + term.bytes().length + 8;
+    }
+
+    private static byte[] encodeBlock(PendingTerm[] pending, int from, int to) {
+        ByteArrayOutputStream bytes = new ByteArrayOutputStream();
+        writeInt(bytes, to - from);
+        for (int i = from; i < to; i++) {
+            writeTerm(bytes, pending[i]);
+        }
+        return bytes.toByteArray();
+    }
+
+    private static void writeIndexEntry(IndexOutput out, Term term, long offset)
+            throws IOException {
+        writeUtf8(out, term.field());
+        BytesRef bytes = term.bytes();
         out.writeInt(bytes.length);
         if (bytes.length > 0) {
             out.writeBytes(bytes.bytes, bytes.offset, bytes.length);
         }
-        out.writeLong(pending.offset());
-        out.writeInt(pending.docFreq());
-        out.writeLong(pending.totalTermFreq());
+        out.writeLong(offset);
+    }
+
+    private static void writeTerm(ByteArrayOutputStream out, PendingTerm pending) {
+        writeUtf8(out, pending.term().field());
+        BytesRef bytes = pending.term().bytes();
+        writeInt(out, bytes.length);
+        if (bytes.length > 0) {
+            out.write(bytes.bytes, bytes.offset, bytes.length);
+        }
+        writeLong(out, pending.offset());
+        writeInt(out, pending.docFreq());
+        writeLong(out, pending.totalTermFreq());
     }
 
     private static void writeUtf8(IndexOutput out, String value) throws IOException {
@@ -148,6 +225,26 @@ public final class SegmentWriter {
         if (bytes.length > 0) {
             out.writeBytes(bytes, 0, bytes.length);
         }
+    }
+
+    private static void writeUtf8(ByteArrayOutputStream out, String value) {
+        byte[] bytes = value.getBytes(StandardCharsets.UTF_8);
+        writeInt(out, bytes.length);
+        if (bytes.length > 0) {
+            out.write(bytes, 0, bytes.length);
+        }
+    }
+
+    private static void writeInt(ByteArrayOutputStream out, int value) {
+        out.write(value >>> 24);
+        out.write(value >>> 16);
+        out.write(value >>> 8);
+        out.write(value);
+    }
+
+    private static void writeLong(ByteArrayOutputStream out, long value) {
+        writeInt(out, (int) (value >>> 32));
+        writeInt(out, (int) value);
     }
 
     private void publish(String temp, String dest) throws IOException {
@@ -164,6 +261,6 @@ public final class SegmentWriter {
         }
     }
 
-    private record PendingTerm(Term term, long offset, int docFreq, long totalTermFreq) {
+    record PendingTerm(Term term, long offset, int docFreq, long totalTermFreq) {
     }
 }

@@ -3,6 +3,7 @@ package searchdb.codec;
 import java.io.Closeable;
 import java.io.EOFException;
 import java.io.IOException;
+import java.io.UncheckedIOException;
 import java.nio.charset.StandardCharsets;
 import java.util.Arrays;
 import java.util.Objects;
@@ -14,20 +15,23 @@ import searchdb.store.Directory;
 import searchdb.store.IndexInput;
 import searchdb.util.BytesRef;
 
-// Reads one version-1 segment.
-// The terms file is loaded into a sorted array. Postings stay in the file.
+// Reads one segment.
+// The terms file keeps a sparse block index in heap. Each lookup reads one block.
+// Postings stay in the postings file.
+// Lookups share one terms cursor, so they are not safe to run at the same time.
 public final class SegmentReader implements Closeable {
 
     private static final int MIN_TERM_RECORD = 28;
+
+    private static final int MIN_INDEX_ENTRY = 16;
 
     private final long segmentId;
     private final IndexInput termsInput;
     private final IndexInput postingsInput;
     private final long postingsDataStart;
-    private final Term[] terms;
-    private final long[] offsets;
-    private final int[] docFreqs;
-    private final long[] totalTermFreqs;
+    private final int numTerms;
+    private final Term[] blockFirstTerms;
+    private final long[] blockOffsets;
 
     private boolean closed;
 
@@ -37,24 +41,31 @@ public final class SegmentReader implements Closeable {
         IndexInput postingsIn = null;
         try {
             postingsIn = directory.openInput(SegmentWriter.POSTINGS_FILE);
-            long termsId = CodecHeader.read(termsIn, SegmentWriter.TERMS_FORMAT);
-            long postingsId = CodecHeader.read(postingsIn, SegmentWriter.POSTINGS_FORMAT);
+            long termsId = CodecHeader.read(
+                    termsIn,
+                    SegmentWriter.TERMS_FORMAT,
+                    SegmentWriter.TERMS_VERSION
+            );
+            long postingsId = CodecHeader.read(
+                    postingsIn,
+                    SegmentWriter.POSTINGS_FORMAT,
+                    SegmentWriter.POSTINGS_VERSION
+            );
             if (termsId != postingsId) {
                 throw new IOException("segment id mismatch");
             }
 
             long dataStart = postingsIn.position();
             long payloadLength = postingsIn.length() - dataStart;
-            LoadedTerms loaded = readTerms(termsIn, payloadLength);
+            LoadedIndex loaded = readIndex(termsIn, payloadLength);
 
             this.segmentId = termsId;
             this.termsInput = termsIn;
             this.postingsInput = postingsIn;
             this.postingsDataStart = dataStart;
-            this.terms = loaded.terms;
-            this.offsets = loaded.offsets;
-            this.docFreqs = loaded.docFreqs;
-            this.totalTermFreqs = loaded.totalTermFreqs;
+            this.numTerms = loaded.numTerms;
+            this.blockFirstTerms = loaded.blockFirstTerms;
+            this.blockOffsets = loaded.blockOffsets;
         } catch (IOException | RuntimeException | Error ex) {
             closeQuietly(termsIn, ex);
             closeQuietly(postingsIn, ex);
@@ -69,43 +80,35 @@ public final class SegmentReader implements Closeable {
 
     public int numTerms() throws IOException {
         ensureOpen();
-        return terms.length;
+        return numTerms;
     }
 
     public TermsEnum terms(String field) throws IOException {
         ensureOpen();
         Objects.requireNonNull(field, "Field");
-        int from = lowerBound(field);
-        int to = from;
-        while (to < terms.length && terms[to].field().equals(field)) {
-            to++;
-        }
-        return new FieldTermsEnum(terms, from, to);
+        return new FieldTermsEnum(field);
     }
 
     public PostingsEnum postings(Term term) throws IOException {
-        ensureOpen();
-        int index = indexOf(Objects.requireNonNull(term, "Term"));
-        if (index < 0) {
+        TermLookup hit = lookup(term);
+        if (hit == null) {
             return null;
         }
         return new V1PostingsEnum(
                 postingsInput,
-                Math.addExact(postingsDataStart, offsets[index]),
-                docFreqs[index]
+                Math.addExact(postingsDataStart, hit.offset),
+                hit.docFreq
         );
     }
 
     public int docFreq(Term term) throws IOException {
-        ensureOpen();
-        int index = indexOf(Objects.requireNonNull(term, "Term"));
-        return index < 0 ? 0 : docFreqs[index];
+        TermLookup hit = lookup(term);
+        return hit == null ? 0 : hit.docFreq;
     }
 
     public long totalTermFreq(Term term) throws IOException {
-        ensureOpen();
-        int index = indexOf(Objects.requireNonNull(term, "Term"));
-        return index < 0 ? 0 : totalTermFreqs[index];
+        TermLookup hit = lookup(term);
+        return hit == null ? 0 : hit.totalTermFreq;
     }
 
     @Override
@@ -132,22 +135,47 @@ public final class SegmentReader implements Closeable {
         }
     }
 
-    private int indexOf(Term term) {
-        return Arrays.binarySearch(terms, term);
+    private TermLookup lookup(Term term) throws IOException {
+        ensureOpen();
+        Objects.requireNonNull(term, "Term");
+        int block = floorBlock(term);
+        if (block < 0) {
+            return null;
+        }
+        return scanBlock(block, term);
     }
 
-    private int lowerBound(String field) {
-        int low = 0;
-        int high = terms.length;
-        while (low < high) {
-            int mid = (low + high) >>> 1;
-            if (terms[mid].field().compareTo(field) < 0) {
-                low = mid + 1;
-            } else {
-                high = mid;
+    // Greatest block whose first term is <= target.
+    // binarySearch miss returns -(insertionPoint) - 1.
+    private int floorBlock(Term target) {
+        if (blockFirstTerms.length == 0) {
+            return -1;
+        }
+        int result = Arrays.binarySearch(blockFirstTerms, target);
+        if (result >= 0) {
+            return result;
+        }
+        return -result - 2;
+    }
+
+    private TermLookup scanBlock(int block, Term target) throws IOException {
+        termsInput.seek(blockOffsets[block]);
+        int count = readBlockCount(termsInput);
+        for (int i = 0; i < count; i++) {
+            LoadedTerm loaded = readTerm(termsInput);
+            int cmp = loaded.term.compareTo(target);
+            if (cmp == 0) {
+                return new TermLookup(
+                        loaded.offset,
+                        loaded.docFreq,
+                        loaded.totalTermFreq
+                );
+            }
+            if (cmp > 0) {
+                return null;
             }
         }
-        return low;
+        return null;
     }
 
     private void ensureOpen() throws IOException {
@@ -156,68 +184,130 @@ public final class SegmentReader implements Closeable {
         }
     }
 
-    private static LoadedTerms readTerms(IndexInput in, long postingsPayloadLength)
+    // Open still walks every block once, so a corrupt file fails here.
+    // After the walk, only the sparse index stays in heap.
+    private static LoadedIndex readIndex(IndexInput in, long postingsPayloadLength)
             throws IOException {
-        int count = in.readInt();
-        if (count < 0) {
+        int termCount = in.readInt();
+        if (termCount < 0) {
             throw new IOException("term count is negative");
         }
 
+        int blockCount = in.readInt();
+        if (blockCount < 0) {
+            throw new IOException("block count is negative");
+        }
+        if (blockCount != SegmentWriter.blockCount(termCount)) {
+            throw new IOException("block count does not match term count");
+        }
+
+        long remaining = in.length() - in.position();
+        if ((long) blockCount * MIN_INDEX_ENTRY > remaining) {
+            throw new IOException("term count does not fit");
+        }
+
+        Term[] blockFirstTerms = new Term[blockCount];
+        long[] blockOffsets = new long[blockCount];
+        Term previousFirst = null;
+        for (int i = 0; i < blockCount; i++) {
+            Term first = new Term(readUtf8(in), readBytes(in));
+            long offset = in.readLong();
+            if (previousFirst != null && previousFirst.compareTo(first) >= 0) {
+                throw new IOException("terms are not sorted");
+            }
+            blockFirstTerms[i] = first;
+            blockOffsets[i] = offset;
+            previousFirst = first;
+        }
+
+        long blocksStart = in.position();
+        if (blockCount == 0) {
+            if (in.position() != in.length()) {
+                throw new IOException("trailing bytes");
+            }
+            if (postingsPayloadLength != 0) {
+                throw new IOException("postings length mismatch");
+            }
+            return new LoadedIndex(0, blockFirstTerms, blockOffsets);
+        }
+
+        if (blockOffsets[0] != blocksStart) {
+            throw new IOException("block offset is wrong");
+        }
+
+        int seen = 0;
+        long expectedPostings = 0;
+        Term previous = null;
+        for (int block = 0; block < blockCount; block++) {
+            if (blockOffsets[block] != in.position()) {
+                throw new IOException("block offset is wrong");
+            }
+            if (block > 0 && blockOffsets[block] <= blockOffsets[block - 1]) {
+                throw new IOException("block offset is wrong");
+            }
+
+            int count = readBlockCount(in);
+            for (int i = 0; i < count; i++) {
+                LoadedTerm loaded = readTerm(in);
+                if (loaded.offset != expectedPostings) {
+                    throw new IOException("postings are not packed");
+                }
+                if (loaded.docFreq <= 0) {
+                    throw new IOException("doc freq must be positive");
+                }
+
+                long end = pairEnd(loaded.offset, loaded.docFreq);
+                if (end > postingsPayloadLength) {
+                    throw new IOException("postings extend past the file");
+                }
+                if (loaded.totalTermFreq < loaded.docFreq) {
+                    throw new IOException("total term freq is too small");
+                }
+                if (previous != null && previous.compareTo(loaded.term) >= 0) {
+                    throw new IOException("terms are not sorted");
+                }
+                if (i == 0 && !loaded.term.equals(blockFirstTerms[block])) {
+                    throw new IOException("block index does not match block");
+                }
+
+                previous = loaded.term;
+                expectedPostings = end;
+                seen++;
+            }
+        }
+
+        if (seen != termCount) {
+            throw new IOException("term count does not match blocks");
+        }
+        if (in.position() != in.length()) {
+            throw new IOException("trailing bytes");
+        }
+        if (expectedPostings != postingsPayloadLength) {
+            throw new IOException("postings length mismatch");
+        }
+
+        return new LoadedIndex(termCount, blockFirstTerms, blockOffsets);
+    }
+
+    private static int readBlockCount(IndexInput in) throws IOException {
+        int count = in.readInt();
+        if (count <= 0 || count > SegmentWriter.TERMS_PER_BLOCK) {
+            throw new IOException("block term count is invalid");
+        }
         long remaining = in.length() - in.position();
         if ((long) count * MIN_TERM_RECORD > remaining) {
             throw new IOException("term count does not fit");
         }
+        return count;
+    }
 
-        Term[] terms = new Term[count];
-        long[] offsets = new long[count];
-        int[] docFreqs = new int[count];
-        long[] totalTermFreqs = new long[count];
-        long expectedOffset = 0;
-        Term previous = null;
-
-        for (int i = 0; i < count; i++) {
-            String field = readUtf8(in);
-            BytesRef bytes = readBytes(in);
-            long offset = in.readLong();
-            int docFreq = in.readInt();
-            long totalTermFreq = in.readLong();
-
-            if (offset != expectedOffset) {
-                throw new IOException("postings are not packed");
-            }
-            if (docFreq <= 0) {
-                throw new IOException("doc freq must be positive");
-            }
-
-            long end = pairEnd(offset, docFreq);
-            if (end > postingsPayloadLength) {
-                throw new IOException("postings extend past the file");
-            }
-            if (totalTermFreq < docFreq) {
-                throw new IOException("total term freq is too small");
-            }
-
-            Term term = new Term(field, bytes);
-            if (previous != null && previous.compareTo(term) >= 0) {
-                throw new IOException("terms are not sorted");
-            }
-
-            terms[i] = term;
-            offsets[i] = offset;
-            docFreqs[i] = docFreq;
-            totalTermFreqs[i] = totalTermFreq;
-            previous = term;
-            expectedOffset = end;
-        }
-
-        if (in.position() != in.length()) {
-            throw new IOException("trailing bytes");
-        }
-        if (expectedOffset != postingsPayloadLength) {
-            throw new IOException("postings length mismatch");
-        }
-
-        return new LoadedTerms(terms, offsets, docFreqs, totalTermFreqs);
+    private static LoadedTerm readTerm(IndexInput in) throws IOException {
+        String field = readUtf8(in);
+        BytesRef bytes = readBytes(in);
+        long offset = in.readLong();
+        int docFreq = in.readInt();
+        long totalTermFreq = in.readLong();
+        return new LoadedTerm(new Term(field, bytes), offset, docFreq, totalTermFreq);
     }
 
     private static long pairEnd(long offset, int docFreq) throws IOException {
@@ -264,44 +354,102 @@ public final class SegmentReader implements Closeable {
         }
     }
 
-    private record LoadedTerms(
-            Term[] terms,
-            long[] offsets,
-            int[] docFreqs,
-            long[] totalTermFreqs
-    ) {
+    private record LoadedIndex(int numTerms, Term[] blockFirstTerms, long[] blockOffsets) {
     }
 
-    private static final class FieldTermsEnum extends TermsEnum {
+    private record LoadedTerm(Term term, long offset, int docFreq, long totalTermFreq) {
+    }
 
-        private final Term[] terms;
-        private final int from;
-        private final int to;
+    private record TermLookup(long offset, int docFreq, long totalTermFreq) {
+    }
+
+    private final class FieldTermsEnum extends TermsEnum {
+
+        private final String field;
+        private int block;
+        private Term[] blockTerms;
         private int cursor;
+        private Term current;
+        private boolean started;
+        private boolean done;
 
-        private FieldTermsEnum(Term[] terms, int from, int to) {
-            this.terms = terms;
-            this.from = from;
-            this.to = to;
-            this.cursor = from - 1;
+        private FieldTermsEnum(String field) {
+            this.field = field;
+            this.block = 0;
+            this.cursor = -1;
         }
 
         @Override
         public boolean next() {
-            if (cursor < to) {
-                cursor++;
+            if (done) {
+                return false;
             }
-            return cursor < to;
+            try {
+                ensureOpen();
+                if (!started) {
+                    started = true;
+                    block = startBlock();
+                    blockTerms = null;
+                    cursor = -1;
+                }
+                while (true) {
+                    if (blockTerms == null || cursor + 1 >= blockTerms.length) {
+                        if (!loadNextBlock()) {
+                            done = true;
+                            current = null;
+                            return false;
+                        }
+                    } else {
+                        cursor++;
+                    }
+
+                    Term term = blockTerms[cursor];
+                    int cmp = term.field().compareTo(field);
+                    if (cmp == 0) {
+                        current = term;
+                        return true;
+                    }
+                    if (cmp > 0) {
+                        done = true;
+                        current = null;
+                        return false;
+                    }
+                }
+            } catch (IOException ex) {
+                throw new UncheckedIOException(ex);
+            }
         }
 
         @Override
         public Term term() {
-            if (cursor < from || cursor >= to) {
+            if (current == null) {
                 throw new IllegalStateException(
                         "Iterator is not positioned on a term"
                 );
             }
-            return terms[cursor];
+            return current;
+        }
+
+        private int startBlock() {
+            int floor = floorBlock(new Term(field, ""));
+            return Math.max(floor, 0);
+        }
+
+        private boolean loadNextBlock() throws IOException {
+            if (blockTerms != null) {
+                block++;
+            }
+            if (block >= blockFirstTerms.length) {
+                return false;
+            }
+            termsInput.seek(blockOffsets[block]);
+            int count = readBlockCount(termsInput);
+            blockTerms = new Term[count];
+            for (int i = 0; i < count; i++) {
+                blockTerms[i] = readTerm(termsInput).term;
+            }
+            cursor = 0;
+            return true;
         }
     }
 }
