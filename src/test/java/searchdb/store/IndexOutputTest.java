@@ -1,22 +1,24 @@
 package searchdb.store;
 
 import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.zip.CRC32C;
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 
 public class IndexOutputTest {
 
+    @TempDir
+    Path folder;
+
     @Test
     void testWriteIntUsesBigEndian() throws IOException {
-        ByteArrayIndexOutput out = new ByteArrayIndexOutput();
-        out.writeInt(0x01020304);
-        out.close();
-
-        byte[] file = out.toByteArray();
+        byte[] file = write("terms", out -> out.writeInt(0x01020304));
 
         assertEquals(8, file.length);
         assertEquals(0x01, file[0]);
@@ -28,11 +30,7 @@ public class IndexOutputTest {
 
     @Test
     void testWriteLongUsesBigEndian() throws IOException {
-        ByteArrayIndexOutput out = new ByteArrayIndexOutput();
-        out.writeLong(0x0102030405060708L);
-        out.close();
-
-        byte[] file = out.toByteArray();
+        byte[] file = write("terms", out -> out.writeLong(0x0102030405060708L));
 
         assertEquals(12, file.length);
         assertEquals(0x01, file[0]);
@@ -48,11 +46,7 @@ public class IndexOutputTest {
 
     @Test
     void testWriteNegativeIntIsAllOnes() throws IOException {
-        ByteArrayIndexOutput out = new ByteArrayIndexOutput();
-        out.writeInt(-1);
-        out.close();
-
-        byte[] file = out.toByteArray();
+        byte[] file = write("terms", out -> out.writeInt(-1));
 
         assertEquals((byte) 0xFF, file[0]);
         assertEquals((byte) 0xFF, file[1]);
@@ -63,11 +57,7 @@ public class IndexOutputTest {
 
     @Test
     void testWriteBytesWritesTheChosenSlice() throws IOException {
-        ByteArrayIndexOutput out = new ByteArrayIndexOutput();
-        out.writeBytes(new byte[] {9, 1, 2, 3, 4}, 1, 3);
-        out.close();
-
-        byte[] file = out.toByteArray();
+        byte[] file = write("terms", out -> out.writeBytes(new byte[] {9, 1, 2, 3, 4}, 1, 3));
 
         assertEquals(1, file[0]);
         assertEquals(2, file[1]);
@@ -76,16 +66,12 @@ public class IndexOutputTest {
     }
 
     @Test
-    void testWriteBytesGrowsPastTheInitialArray() throws IOException {
-        ByteArrayIndexOutput out = new ByteArrayIndexOutput();
+    void testWriteBytesRoundTripsFortyBytes() throws IOException {
         byte[] bytes = new byte[40];
         for (int i = 0; i < bytes.length; i++) {
             bytes[i] = (byte) i;
         }
-        out.writeBytes(bytes, 0, bytes.length);
-        out.close();
-
-        byte[] file = out.toByteArray();
+        byte[] file = write("terms", out -> out.writeBytes(bytes, 0, bytes.length));
 
         assertEquals(44, file.length);
         for (int i = 0; i < bytes.length; i++) {
@@ -96,71 +82,83 @@ public class IndexOutputTest {
 
     @Test
     void testEmptyFileIsFourZeroChecksumBytes() throws IOException {
-        ByteArrayIndexOutput out = new ByteArrayIndexOutput();
-        out.close();
+        byte[] file = write("terms", out -> {
+        });
 
-        assertArrayEquals(new byte[4], out.toByteArray());
+        assertArrayEquals(new byte[4], file);
     }
 
     @Test
     void testZeroLengthWriteAddsNoContentBytes() throws IOException {
-        ByteArrayIndexOutput out = new ByteArrayIndexOutput();
-        out.writeBytes(new byte[0], 0, 0);
-        out.close();
+        byte[] file = write("terms", out -> out.writeBytes(new byte[0], 0, 0));
 
-        assertArrayEquals(new byte[4], out.toByteArray());
+        assertArrayEquals(new byte[4], file);
     }
 
     @Test
     void testSecondCloseDoesNotAppendAnotherChecksum() throws IOException {
-        ByteArrayIndexOutput out = new ByteArrayIndexOutput();
-        out.writeInt(1);
-        out.close();
-        out.close();
+        try (FSDirectory directory = new FSDirectory(folder)) {
+            IndexOutput out = directory.createOutput("terms");
+            out.writeInt(1);
+            out.close();
+            out.close();
+        }
 
-        assertEquals(8, out.toByteArray().length);
-    }
-
-    @Test
-    void testToByteArrayBeforeCloseThrows() throws IOException {
-        ByteArrayIndexOutput out = new ByteArrayIndexOutput();
-        out.writeInt(1);
-
-        IOException ex = assertThrows(IOException.class, out::toByteArray);
-        assertEquals("IndexOutput is not closed", ex.getMessage());
+        assertEquals(8, Files.readAllBytes(folder.resolve("terms")).length);
     }
 
     @Test
     void testWriteAfterCloseThrows() throws IOException {
-        ByteArrayIndexOutput out = new ByteArrayIndexOutput();
-        out.close();
+        try (FSDirectory directory = new FSDirectory(folder)) {
+            IndexOutput out = directory.createOutput("terms");
+            out.close();
 
-        IOException ex = assertThrows(
-                IOException.class,
-                () -> out.writeBytes(new byte[] {1}, 0, 1)
-        );
-        assertEquals("IndexOutput is closed", ex.getMessage());
+            IOException ex = assertThrows(
+                    IOException.class,
+                    () -> out.writeBytes(new byte[] {1}, 0, 1)
+            );
+            assertEquals("IndexOutput is closed", ex.getMessage());
+        }
     }
 
     @Test
-    void testNullBytesThrows() {
-        ByteArrayIndexOutput out = new ByteArrayIndexOutput();
-
-        NullPointerException ex = assertThrows(
-                NullPointerException.class,
-                () -> out.writeBytes(null, 0, 0)
-        );
-        assertEquals("bytes", ex.getMessage());
+    void testNullBytesThrows() throws IOException {
+        try (FSDirectory directory = new FSDirectory(folder)) {
+            IndexOutput out = directory.createOutput("terms");
+            try {
+                NullPointerException ex = assertThrows(
+                        NullPointerException.class,
+                        () -> out.writeBytes(null, 0, 0)
+                );
+                assertEquals("bytes", ex.getMessage());
+            } finally {
+                out.close();
+            }
+        }
     }
 
     @Test
-    void testByteRangePastTheArrayThrows() {
-        ByteArrayIndexOutput out = new ByteArrayIndexOutput();
+    void testByteRangePastTheArrayThrows() throws IOException {
+        try (FSDirectory directory = new FSDirectory(folder)) {
+            IndexOutput out = directory.createOutput("terms");
+            try {
+                assertThrows(
+                        IndexOutOfBoundsException.class,
+                        () -> out.writeBytes(new byte[] {1, 2}, 1, 2)
+                );
+            } finally {
+                out.close();
+            }
+        }
+    }
 
-        assertThrows(
-                IndexOutOfBoundsException.class,
-                () -> out.writeBytes(new byte[] {1, 2}, 1, 2)
-        );
+    private byte[] write(String name, Write write) throws IOException {
+        try (FSDirectory directory = new FSDirectory(folder)) {
+            IndexOutput out = directory.createOutput(name);
+            write.accept(out);
+            out.close();
+        }
+        return Files.readAllBytes(folder.resolve(name));
     }
 
     private static void assertChecksum(byte[] file, int contentLength) {
@@ -172,5 +170,9 @@ public class IndexOutputTest {
         assertEquals((byte) (value >>> 16), file[contentLength + 1]);
         assertEquals((byte) (value >>> 8), file[contentLength + 2]);
         assertEquals((byte) value, file[contentLength + 3]);
+    }
+
+    private interface Write {
+        void accept(IndexOutput out) throws IOException;
     }
 }

@@ -23,15 +23,11 @@ public abstract class IndexInput implements Closeable {
     }
 
     protected final void finishOpen(long fileLength) throws IOException {
-        setFileLength(fileLength);
-        checkChecksum();
-    }
-
-    protected final void setFileLength(long fileLength) throws IOException {
         if (fileLength < IndexOutput.CRC_LENGTH) {
             throw new IOException("file is missing a checksum");
         }
         contentLength = fileLength - IndexOutput.CRC_LENGTH;
+        checkChecksum();
     }
 
     public final long length() throws IOException {

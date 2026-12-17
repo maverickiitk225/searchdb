@@ -81,10 +81,6 @@ public abstract class IndexOutput implements Closeable {
     protected void closeStore() throws IOException {
     }
 
-    protected final boolean isClosed() {
-        return closed;
-    }
-
     private void ensureOpen() throws IOException {
         if (closed) {
             throw new IOException("IndexOutput is closed");
