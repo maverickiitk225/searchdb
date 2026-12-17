@@ -3,6 +3,7 @@ package searchdb.index;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -208,6 +209,18 @@ public final class MemoryIndex {
         }
 
         return copy;
+    }
+
+    public String[] fields() {
+        HashSet<String> names = new HashSet<>();
+
+        for (Term term : invertedIndex.keySet()) {
+            names.add(term.field());
+        }
+
+        String[] result = names.toArray(String[]::new);
+        Arrays.sort(result);
+        return result;
     }
 
     public TermsEnum terms(String field) {

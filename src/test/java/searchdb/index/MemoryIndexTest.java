@@ -15,6 +15,7 @@ import searchdb.document.FieldType;
 import searchdb.document.Term;
 import searchdb.util.BytesRef;
 
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
@@ -1942,5 +1943,37 @@ public class MemoryIndexTest {
         assertEquals(0, index.numDocs());
         assertNull(index.document("a"));
         assertNull(index.docValues("price"));
+    }
+
+    @Test
+    void testFieldsOnAnEmptyIndexIsEmpty() {
+        assertArrayEquals(new String[0], new MemoryIndex().fields());
+    }
+
+    @Test
+    void testFieldsAreSortedAndUnique() {
+        MemoryIndex index = new MemoryIndex();
+        index.addDocument(document(
+                "a",
+                keyword("m", "1"),
+                keyword("a", "1"),
+                keyword("b", "1")
+        ));
+        index.addDocument(document("b", keyword("a", "2")));
+
+        assertArrayEquals(new String[] {"a", "b", "m"}, index.fields());
+    }
+
+    @Test
+    void testFieldsOmitsStoredAndEmptyText() {
+        MemoryIndex index = new MemoryIndex();
+        index.addDocument(document(
+                "a",
+                text("title", "   "),
+                new Field<>("note", "x", STORED_ONLY),
+                keyword("brand", "nike")
+        ));
+
+        assertArrayEquals(new String[] {"brand"}, index.fields());
     }
 }
