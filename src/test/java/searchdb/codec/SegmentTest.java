@@ -89,7 +89,7 @@ public class SegmentTest {
         try (FSDirectory directory = new FSDirectory(folder);
                 IndexInput in = directory.openInput("terms");
                 IndexInput postings = directory.openInput("postings")) {
-            assertEquals(7L, CodecHeader.read(in, "terms", 2));
+            assertEquals(7L, CodecHeader.read(in, "terms", 3));
             assertEquals(25L, in.position());
             assertEquals(5, in.readInt());
             assertEquals(2, in.readInt());
@@ -102,6 +102,7 @@ public class SegmentTest {
 
             in.seek(block0);
             assertEquals(4, in.readInt());
+            assertEquals(0, in.readInt());
             assertTermRecord(in, "brand", "nike", 0L, 1, 1L);
             assertTermRecord(in, "title", "blue", 8L, 1, 1L);
             assertTermRecord(in, "title", "hat", 16L, 1, 1L);
@@ -109,7 +110,8 @@ public class SegmentTest {
             assertEquals(block1, in.position());
 
             assertEquals(1, in.readInt());
-            assertTermRecord(in, "title", "shoes", 40L, 2, 2L);
+            assertArrayEquals(utf8("shoes"), readPrefixed(in));
+            assertTermRecord(in, "title", "", 40L, 2, 2L);
             assertEquals(in.length(), in.position());
 
             CodecHeader.read(postings, "postings", 1);
@@ -254,6 +256,48 @@ public class SegmentTest {
 
         try (SegmentReader reader = open()) {
             assertTerms(reader, "title", "blue", "hat", "red", "shoes");
+        }
+    }
+
+    @Test
+    void testSharedPrefixTermsRoundTrip() throws IOException {
+        MemoryIndex index = new MemoryIndex();
+        index.addDocument(document("a", keyword("title", "application")));
+        index.addDocument(document("b", keyword("title", "applications")));
+        index.addDocument(document("c", keyword("title", "applied")));
+        index.addDocument(document("d", keyword("title", "apply")));
+        write(index, 1L);
+
+        try (SegmentReader reader = open()) {
+            assertSameIndex(index, reader);
+            assertPostings(reader, new Term("title", "applied"), new int[] {2}, new int[] {1});
+        }
+    }
+
+    @Test
+    void testTermEqualToSharedPrefixRoundTrips() throws IOException {
+        MemoryIndex index = new MemoryIndex();
+        index.addDocument(document("a", keyword("title", "app")));
+        index.addDocument(document("b", keyword("title", "apple")));
+        write(index, 1L);
+
+        try (SegmentReader reader = open()) {
+            assertPostings(reader, new Term("title", "app"), new int[] {0}, new int[] {1});
+            assertPostings(reader, new Term("title", "apple"), new int[] {1}, new int[] {1});
+        }
+    }
+
+    @Test
+    void testTermsWithNoSharedPrefixRoundTrip() throws IOException {
+        MemoryIndex index = new MemoryIndex();
+        index.addDocument(document("a", keyword("title", "aa")));
+        index.addDocument(document("b", keyword("title", "bb")));
+        index.addDocument(document("c", keyword("title", "cc")));
+        index.addDocument(document("d", keyword("title", "dd")));
+        write(index, 1L);
+
+        try (SegmentReader reader = open()) {
+            assertSameIndex(index, reader);
         }
     }
 
@@ -505,7 +549,7 @@ public class SegmentTest {
     void testMissingPostingsFileThrows() throws IOException {
         try (FSDirectory directory = new FSDirectory(folder)) {
             writeFile(directory, "terms", out -> {
-                CodecHeader.write(out, "terms", 2, 1L);
+                CodecHeader.write(out, "terms", 3, 1L);
                 out.writeInt(0);
                 out.writeInt(0);
             });
@@ -517,7 +561,7 @@ public class SegmentTest {
     void testSegmentIdMismatchThrows() throws IOException {
         try (FSDirectory directory = new FSDirectory(folder)) {
             writeFile(directory, "terms", out -> {
-                CodecHeader.write(out, "terms", 2, 1L);
+                CodecHeader.write(out, "terms", 3, 1L);
                 out.writeInt(0);
                 out.writeInt(0);
             });
@@ -557,7 +601,7 @@ public class SegmentTest {
     void testNegativeTermCountThrows() throws IOException {
         try (FSDirectory directory = new FSDirectory(folder)) {
             writeFile(directory, "terms", out -> {
-                CodecHeader.write(out, "terms", 2, 1L);
+                CodecHeader.write(out, "terms", 3, 1L);
                 out.writeInt(-1);
             });
             writeFile(directory, "postings", out -> CodecHeader.write(out, "postings", 1, 1L));
@@ -573,7 +617,7 @@ public class SegmentTest {
     void testTermCountThatDoesNotFitThrows() throws IOException {
         try (FSDirectory directory = new FSDirectory(folder)) {
             writeFile(directory, "terms", out -> {
-                CodecHeader.write(out, "terms", 2, 1L);
+                CodecHeader.write(out, "terms", 3, 1L);
                 out.writeInt(1);
                 out.writeInt(1);
             });
@@ -591,7 +635,7 @@ public class SegmentTest {
         try (FSDirectory directory = new FSDirectory(folder)) {
             writePair(
                     directory,
-                    out -> writeTermsV2(
+                    out -> writeTermsV3(
                             out,
                             new TestTerm("title", "b", 0L, 1, 1L),
                             new TestTerm("title", "a", 8L, 1, 1L)
@@ -616,7 +660,7 @@ public class SegmentTest {
         try (FSDirectory directory = new FSDirectory(folder)) {
             writePair(
                     directory,
-                    out -> writeTermsV2(
+                    out -> writeTermsV3(
                             out,
                             new TestTerm("title", "red", 0L, -1, 1L)
                     ),
@@ -636,7 +680,7 @@ public class SegmentTest {
         try (FSDirectory directory = new FSDirectory(folder)) {
             writePair(
                     directory,
-                    out -> writeTermsV2(
+                    out -> writeTermsV3(
                             out,
                             new TestTerm("title", "red", 0L, 2, 1L)
                     ),
@@ -872,7 +916,7 @@ public class SegmentTest {
     private void writePair(Directory directory, Write termsBody, Write postingsBody)
             throws IOException {
         writeFile(directory, "terms", out -> {
-            CodecHeader.write(out, "terms", 2, 1L);
+            CodecHeader.write(out, "terms", 3, 1L);
             termsBody.accept(out);
         });
         writeFile(directory, "postings", out -> {
@@ -881,7 +925,7 @@ public class SegmentTest {
         });
     }
 
-    private static void writeTermsV2(IndexOutput out, TestTerm... terms) throws IOException {
+    private static void writeTermsV3(IndexOutput out, TestTerm... terms) throws IOException {
         int blockCount = SegmentWriter.blockCount(terms.length);
         out.writeInt(terms.length);
         out.writeInt(blockCount);
@@ -896,20 +940,56 @@ public class SegmentTest {
             writeIndexEntry(out, first.field, first.text, offset);
             int from = block * SegmentWriter.TERMS_PER_BLOCK;
             int to = Math.min(from + SegmentWriter.TERMS_PER_BLOCK, terms.length);
-            offset += 4L;
+            byte[] prefix = blockPrefix(terms, from, to);
+            offset += 4L + 4L + prefix.length;
             for (int i = from; i < to; i++) {
-                offset += termRecordBytes(terms[i]);
+                offset += termRecordBytes(terms[i], prefix.length);
             }
         }
         for (int block = 0; block < blockCount; block++) {
             int from = block * SegmentWriter.TERMS_PER_BLOCK;
             int to = Math.min(from + SegmentWriter.TERMS_PER_BLOCK, terms.length);
+            byte[] prefix = blockPrefix(terms, from, to);
             out.writeInt(to - from);
+            out.writeInt(prefix.length);
+            if (prefix.length > 0) {
+                out.writeBytes(prefix, 0, prefix.length);
+            }
             for (int i = from; i < to; i++) {
                 TestTerm term = terms[i];
-                writeTerm(out, term.field, term.text, term.offset, term.docFreq, term.totalTermFreq);
+                writeTerm(
+                        out,
+                        term.field,
+                        suffix(term.text, prefix.length),
+                        term.offset,
+                        term.docFreq,
+                        term.totalTermFreq
+                );
             }
         }
+    }
+
+    private static byte[] blockPrefix(TestTerm[] terms, int from, int to) {
+        String field = terms[from].field;
+        byte[] prefix = utf8(terms[from].text);
+        for (int i = from + 1; i < to; i++) {
+            if (!field.equals(terms[i].field)) {
+                return new byte[0];
+            }
+            byte[] next = utf8(terms[i].text);
+            int shared = 0;
+            int limit = Math.min(prefix.length, next.length);
+            while (shared < limit && prefix[shared] == next[shared]) {
+                shared++;
+            }
+            prefix = java.util.Arrays.copyOf(prefix, shared);
+        }
+        return prefix;
+    }
+
+    private static String suffix(String text, int prefixLength) {
+        byte[] bytes = utf8(text);
+        return new String(bytes, prefixLength, bytes.length - prefixLength, StandardCharsets.UTF_8);
     }
 
     private static void writeIndexEntry(
@@ -927,9 +1007,9 @@ public class SegmentTest {
         return 4 + utf8(field).length + 4 + utf8(text).length + 8;
     }
 
-    private static int termRecordBytes(TestTerm term) {
+    private static int termRecordBytes(TestTerm term, int prefixLength) {
         return 4 + utf8(term.field).length
-                + 4 + utf8(term.text).length
+                + 4 + utf8(term.text).length - prefixLength
                 + 8 + 4 + 8;
     }
 

@@ -17,10 +17,9 @@ import searchdb.util.BytesRef;
 // terms is the lookup table. postings is the (docId, freq) pairs.
 // Each file goes to a temporary name, is synced, then renamed.
 //
-// Terms file, version 2:
+// Terms file, version 3:
 //   header, term count, block count, block index, then blocks.
-// Each block holds up to TERMS_PER_BLOCK full term records.
-// Prefix compression is the next step.
+// Each block stores one shared prefix, then a suffix for each term.
 public final class SegmentWriter {
 
     public static final String TERMS_FILE = "terms";
@@ -31,7 +30,7 @@ public final class SegmentWriter {
 
     static final String POSTINGS_FORMAT = "postings";
 
-    static final int TERMS_VERSION = 2;
+    static final int TERMS_VERSION = 3;
 
     static final int POSTINGS_VERSION = 1;
 
@@ -188,12 +187,33 @@ public final class SegmentWriter {
     }
 
     private static byte[] encodeBlock(PendingTerm[] pending, int from, int to) {
+        BytesRef prefix = blockPrefix(pending, from, to);
         ByteArrayOutputStream bytes = new ByteArrayOutputStream();
         writeInt(bytes, to - from);
+        writeInt(bytes, prefix.length);
+        if (prefix.length > 0) {
+            bytes.write(prefix.bytes, prefix.offset, prefix.length);
+        }
         for (int i = from; i < to; i++) {
-            writeTerm(bytes, pending[i]);
+            writeTerm(bytes, pending[i], prefix.length);
         }
         return bytes.toByteArray();
+    }
+
+    // Shared leading bytes of every term in the block.
+    // A field change clears the prefix, because those bytes belong to another field.
+    static BytesRef blockPrefix(PendingTerm[] pending, int from, int to) {
+        Term first = pending[from].term();
+        BytesRef prefix = first.bytes();
+        for (int i = from + 1; i < to; i++) {
+            Term term = pending[i].term();
+            if (!first.field().equals(term.field())) {
+                return new BytesRef();
+            }
+            int shared = prefix.sharedPrefixLength(term.bytes());
+            prefix = new BytesRef(prefix.bytes, prefix.offset, shared);
+        }
+        return prefix;
     }
 
     private static void writeIndexEntry(IndexOutput out, Term term, long offset)
@@ -207,12 +227,17 @@ public final class SegmentWriter {
         out.writeLong(offset);
     }
 
-    private static void writeTerm(ByteArrayOutputStream out, PendingTerm pending) {
+    private static void writeTerm(
+            ByteArrayOutputStream out,
+            PendingTerm pending,
+            int prefixLength
+    ) {
         writeUtf8(out, pending.term().field());
         BytesRef bytes = pending.term().bytes();
-        writeInt(out, bytes.length);
-        if (bytes.length > 0) {
-            out.write(bytes.bytes, bytes.offset, bytes.length);
+        int suffixLength = bytes.length - prefixLength;
+        writeInt(out, suffixLength);
+        if (suffixLength > 0) {
+            out.write(bytes.bytes, bytes.offset + prefixLength, suffixLength);
         }
         writeLong(out, pending.offset());
         writeInt(out, pending.docFreq());

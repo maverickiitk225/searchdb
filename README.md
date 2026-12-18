@@ -100,11 +100,11 @@ A segment is two files in a folder: `terms` and `postings`.
 - the document frequency: how many documents contain the term
 - the total term frequency: how many times the term appears across all documents
 
-Every file starts with a header: a magic number, the format name, a version, and a segment id. Every file ends with a CRC32C checksum. The postings format version is 1. The terms format version is 2.
+Every file starts with a header: a magic number, the format name, a version, and a segment id. Every file ends with a CRC32C checksum. The postings format version is 1. The terms format version is 3.
 
 The terms file splits the sorted dictionary into blocks of 4 terms. Memory holds a sparse index: the first term of each block, and that block's file offset. A lookup binary-searches that index, reads one block, and scans the terms in the block. Postings stay in the postings file.
 
-Each term record still stores the full field name and the full term bytes. Prefix compression is the next step.
+Each block stores one shared prefix once. Each term then stores only the suffix after that prefix. On read, the term is rebuilt as prefix plus suffix. If the field changes inside a block, the shared prefix is empty.
 
 Opening a segment still walks every block once, so a corrupt file fails at open. After that walk, the reader keeps the sparse index. It does not keep the complete term dictionary.
 
@@ -165,14 +165,14 @@ Edge cases:
 
 A block can be restricted to one field. The sparse index then compares the complete `Term` key, field and term bytes, with the same order the writer uses.
 
-### Terms file, version 2
+### Terms file, version 3
 
-The version-1 layout was a flat list of full term records.
+The version-1 layout was a flat list of full term records. Version 2 kept blocks and a sparse index, and still stored full term bytes.
 
-The current version-2 layout is:
+The current version-3 layout is:
 
 ```text
-[Codec header: version 2]
+[Codec header: version 3]
 [Total term count]
 [Block count]
 
@@ -183,9 +183,10 @@ The current version-2 layout is:
 
 [Block 0]
     [Number of terms]
+    [Prefix length][Prefix bytes]
     Repeated for each term:
         [Field length][Field bytes]
-        [Term length][Term bytes]
+        [Suffix length][Suffix bytes]
         [Postings offset]
         [Document frequency]
         [Total term frequency]
@@ -194,7 +195,7 @@ The current version-2 layout is:
     ...
 ```
 
-The index sits before the blocks. The writer builds the block bytes first, then writes the index with the file offset of each block. A block can hold more than one field. Each term still stores its full bytes. Prefix compression will change how those bytes are stored.
+The index sits before the blocks. The writer builds the block bytes first, then writes the index with the file offset of each block. A block can hold more than one field. The index still stores the full first term of each block.
 
 There are two kinds of offset:
 
@@ -285,7 +286,7 @@ The same block dictionary works with ordinary buffered file reads. Memory mappin
 
 ### Format version and tests
 
-The terms format version is 2. The postings format stays at version 1 until its bytes change. A version-1 reader rejects the new terms format. Prefix compression will change the term records again.
+The terms format version is 3. The postings format stays at version 1 until its bytes change. An older reader rejects the new terms format.
 
 `testTermsFileRecordsPointAtThosePairs` decodes the block index and the block records, and checks that each postings offset points at the correct document-id and frequency pairs.
 
@@ -428,7 +429,6 @@ That lets the engine serve an index larger than the JVM heap, without turning ev
 
 ## What is not built yet
 
-- Prefix compression of the block term dictionary
 - Compressed postings, including delta encoding, bit packing, and skip lists
 - Ranked search through `IndexSearcher` over a disk segment
 - Stored fields written to disk

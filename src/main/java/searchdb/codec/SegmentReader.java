@@ -160,15 +160,14 @@ public final class SegmentReader implements Closeable {
 
     private TermLookup scanBlock(int block, Term target) throws IOException {
         termsInput.seek(blockOffsets[block]);
-        int count = readBlockCount(termsInput);
-        for (int i = 0; i < count; i++) {
-            LoadedTerm loaded = readTerm(termsInput);
-            int cmp = loaded.term.compareTo(target);
+        LoadedTerm[] loaded = readBlock(termsInput);
+        for (LoadedTerm term : loaded) {
+            int cmp = term.term.compareTo(target);
             if (cmp == 0) {
                 return new TermLookup(
-                        loaded.offset,
-                        loaded.docFreq,
-                        loaded.totalTermFreq
+                        term.offset,
+                        term.docFreq,
+                        term.totalTermFreq
                 );
             }
             if (cmp > 0) {
@@ -246,31 +245,31 @@ public final class SegmentReader implements Closeable {
                 throw new IOException("block offset is wrong");
             }
 
-            int count = readBlockCount(in);
-            for (int i = 0; i < count; i++) {
-                LoadedTerm loaded = readTerm(in);
-                if (loaded.offset != expectedPostings) {
+            LoadedTerm[] loaded = readBlock(in);
+            for (int i = 0; i < loaded.length; i++) {
+                LoadedTerm term = loaded[i];
+                if (term.offset != expectedPostings) {
                     throw new IOException("postings are not packed");
                 }
-                if (loaded.docFreq <= 0) {
+                if (term.docFreq <= 0) {
                     throw new IOException("doc freq must be positive");
                 }
 
-                long end = pairEnd(loaded.offset, loaded.docFreq);
+                long end = pairEnd(term.offset, term.docFreq);
                 if (end > postingsPayloadLength) {
                     throw new IOException("postings extend past the file");
                 }
-                if (loaded.totalTermFreq < loaded.docFreq) {
+                if (term.totalTermFreq < term.docFreq) {
                     throw new IOException("total term freq is too small");
                 }
-                if (previous != null && previous.compareTo(loaded.term) >= 0) {
+                if (previous != null && previous.compareTo(term.term) >= 0) {
                     throw new IOException("terms are not sorted");
                 }
-                if (i == 0 && !loaded.term.equals(blockFirstTerms[block])) {
+                if (i == 0 && !term.term.equals(blockFirstTerms[block])) {
                     throw new IOException("block index does not match block");
                 }
 
-                previous = loaded.term;
+                previous = term.term;
                 expectedPostings = end;
                 seen++;
             }
@@ -294,20 +293,51 @@ public final class SegmentReader implements Closeable {
         if (count <= 0 || count > SegmentWriter.TERMS_PER_BLOCK) {
             throw new IOException("block term count is invalid");
         }
+        return count;
+    }
+
+    private static LoadedTerm[] readBlock(IndexInput in) throws IOException {
+        int count = readBlockCount(in);
+        BytesRef prefix = readBytes(in);
         long remaining = in.length() - in.position();
         if ((long) count * MIN_TERM_RECORD > remaining) {
             throw new IOException("term count does not fit");
         }
-        return count;
+
+        LoadedTerm[] terms = new LoadedTerm[count];
+        String blockField = null;
+        for (int i = 0; i < count; i++) {
+            terms[i] = readTerm(in, prefix, blockField);
+            if (i == 0) {
+                blockField = terms[i].term.field();
+            }
+        }
+        return terms;
     }
 
-    private static LoadedTerm readTerm(IndexInput in) throws IOException {
+    private static LoadedTerm readTerm(IndexInput in, BytesRef prefix, String blockField)
+            throws IOException {
         String field = readUtf8(in);
-        BytesRef bytes = readBytes(in);
+        BytesRef suffix = readBytes(in);
+        if (prefix.length > 0 && blockField != null && !blockField.equals(field)) {
+            throw new IOException("block prefix does not match");
+        }
+        BytesRef rebuilt = rebuild(prefix, suffix);
         long offset = in.readLong();
         int docFreq = in.readInt();
         long totalTermFreq = in.readLong();
-        return new LoadedTerm(new Term(field, bytes), offset, docFreq, totalTermFreq);
+        return new LoadedTerm(new Term(field, rebuilt), offset, docFreq, totalTermFreq);
+    }
+
+    private static BytesRef rebuild(BytesRef prefix, BytesRef suffix) throws IOException {
+        try {
+            byte[] bytes = new byte[Math.addExact(prefix.length, suffix.length)];
+            System.arraycopy(prefix.bytes, prefix.offset, bytes, 0, prefix.length);
+            System.arraycopy(suffix.bytes, suffix.offset, bytes, prefix.length, suffix.length);
+            return new BytesRef(bytes);
+        } catch (ArithmeticException ex) {
+            throw new IOException("term length overflow", ex);
+        }
     }
 
     private static long pairEnd(long offset, int docFreq) throws IOException {
@@ -443,10 +473,10 @@ public final class SegmentReader implements Closeable {
                 return false;
             }
             termsInput.seek(blockOffsets[block]);
-            int count = readBlockCount(termsInput);
-            blockTerms = new Term[count];
-            for (int i = 0; i < count; i++) {
-                blockTerms[i] = readTerm(termsInput).term;
+            LoadedTerm[] loaded = readBlock(termsInput);
+            blockTerms = new Term[loaded.length];
+            for (int i = 0; i < loaded.length; i++) {
+                blockTerms[i] = loaded[i].term;
             }
             cursor = 0;
             return true;

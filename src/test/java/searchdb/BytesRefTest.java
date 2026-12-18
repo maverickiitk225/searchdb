@@ -291,6 +291,34 @@ public class BytesRefTest {
     }
 
     @Test
+    void testSharedPrefixLengthOfEqualBytes() {
+        assertEquals(5, ref("apple").sharedPrefixLength(ref("apple")));
+    }
+
+    @Test
+    void testSharedPrefixLengthWhenNothingShared() {
+        assertEquals(0, ref("apple").sharedPrefixLength(ref("banana")));
+    }
+
+    @Test
+    void testSharedPrefixLengthOfPartialPrefix() {
+        assertEquals(4, ref("application").sharedPrefixLength(ref("apply")));
+    }
+
+    @Test
+    void testSharedPrefixLengthWithEmpty() {
+        assertEquals(0, ref("").sharedPrefixLength(ref("apple")));
+        assertEquals(0, ref("apple").sharedPrefixLength(ref("")));
+    }
+
+    @Test
+    void testSharedPrefixLengthRespectsOffset() {
+        byte[] bytes = {'x', 'a', 'p', 'p', 'y'};
+        BytesRef slice = new BytesRef(bytes, 1, 3);
+        assertEquals(3, slice.sharedPrefixLength(ref("apple")));
+    }
+
+    @Test
     void testEmptySliceAtEndOfArray() {
         BytesRef ref = new BytesRef(
                 new byte[]{10, 20, 30}, 3, 0

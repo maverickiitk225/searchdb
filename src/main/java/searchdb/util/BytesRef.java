@@ -32,6 +32,18 @@ public final class BytesRef implements Comparable<BytesRef> {
         return bytes[offset + index];
     }
 
+    // Count of equal leading bytes. Uses offset and length, not the whole array.
+    public int sharedPrefixLength(BytesRef other) {
+        Objects.requireNonNull(other, "other");
+        int limit = Math.min(length, other.length);
+        int shared = 0;
+        while (shared < limit
+                && bytes[offset + shared] == other.bytes[other.offset + shared]) {
+            shared++;
+        }
+        return shared;
+    }
+
     @Override
     public boolean equals(Object obj){
         if (this == obj) return true;
